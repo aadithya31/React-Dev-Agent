@@ -1,0 +1,27 @@
+[project]
+name = "react-dev-agent"
+version = "0.1.0"
+description = "Multi-agent platform for migrating legacy HTML to React + Tailwind components using Graphiti/Neo4j"
+requires-python = ">=3.11"
+dependencies = [
+    "pydantic>=2.0",
+]
+
+[project.optional-dependencies]
+neo4j = [
+    "neo4j>=5.0",
+]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.4",
+]
+
+[project.scripts]
+react-migrate = "main:main"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "UP"]

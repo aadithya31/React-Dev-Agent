@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Portfolio Landing Page</title>
+</head>
+<body>
+  <header id="main-header" class="site-header">
+    <nav class="primary-nav">
+      <a href="/" class="logo-link">MyBrand</a>
+      <ul class="nav-list">
+        <li><a href="#about">About</a></li>
+        <li><a href="#projects">Projects</a></li>
+        <li><a href="#contact">Contact</a></li>
+      </ul>
+    </nav>
+  </header>
+
+  <main>
+    <section id="hero" class="hero-section">
+      <h1>Welcome to My Portfolio</h1>
+      <p>I build modern web applications with React and TypeScript.</p>
+      <button class="cta-button" data-action="scroll-to-projects">View My Work</button>
+    </section>
+
+    <section id="about" class="about-section">
+      <h2>About Me</h2>
+      <p>Full-stack developer with 5 years of experience.</p>
+      <img src="/avatar.jpg" alt="Profile photo" class="avatar-img">
+    </section>
+
+    <section id="contact" class="contact-section">
+      <h2>Get In Touch</h2>
+      <form id="contact-form" class="contact-form">
+        <input type="text" name="full-name" placeholder="Your Name" required>
+        <input type="email" name="email" placeholder="Your Email" required>
+        <textarea name="message" placeholder="Your Message" rows="5"></textarea>
+        <button type="submit">Send Message</button>
+      </form>
+    </section>
+  </main>
+
+  <footer id="main-footer" class="site-footer">
+    <p>&copy; 2024 MyBrand. All rights reserved.</p>
+  </footer>
+</body>
+</html>
