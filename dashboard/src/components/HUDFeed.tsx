@@ -17,7 +17,7 @@ const EVENT_STYLES: Record<string, { icon: React.ReactNode; accentColor: string;
   validation_result:{ icon: <ShieldCheck className="w-3.5 h-3.5" />,     accentColor: 'text-rose-400',    bgColor: 'bg-rose-500/10' },
   debug_fix:        { icon: <Bug className="w-3.5 h-3.5" />,             accentColor: 'text-orange-400',  bgColor: 'bg-orange-500/10' },
   fidelity_score:   { icon: <MonitorPlay className="w-3.5 h-3.5" />,     accentColor: 'text-sky-400',     bgColor: 'bg-sky-500/10' },
-  langsmith_eval:   { icon: <FlaskConical className="w-3.5 h-3.5" />,    accentColor: 'text-fuchsia-400', bgColor: 'bg-fuchsia-500/10' },
+  langfuse_eval:   { icon: <FlaskConical className="w-3.5 h-3.5" />,    accentColor: 'text-fuchsia-400', bgColor: 'bg-fuchsia-500/10' },
   pipeline_complete:{ icon: <CheckCircle2 className="w-3.5 h-3.5" />,    accentColor: 'text-emerald-400', bgColor: 'bg-emerald-500/15' },
   error:            { icon: <AlertCircle className="w-3.5 h-3.5" />,     accentColor: 'text-red-400',     bgColor: 'bg-red-500/10' },
 };
@@ -69,7 +69,7 @@ export const HUDFeed: React.FC<HUDFeedProps> = ({ logs }) => {
             const isStart = log.event_type === 'agent_start';
             const isComplete = log.event_type === 'agent_complete';
             const isFidelity = log.event_type === 'fidelity_score';
-            const isEval = log.event_type === 'langsmith_eval';
+            const isEval = log.event_type === 'langfuse_eval';
             const isDebugFix = log.event_type === 'debug_fix';
 
             return (

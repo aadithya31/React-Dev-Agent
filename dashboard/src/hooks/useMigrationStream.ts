@@ -7,7 +7,7 @@ import type {
   ComponentInfo,
   PipelineStatus,
   PlaywrightScore,
-  LangSmithEvalResult,
+  LangfuseEvalResult,
 } from '../types';
 
 interface MigrationStreamState {
@@ -31,8 +31,8 @@ interface MigrationStreamState {
   debugLoopCount: number;
   /** Stage 06 Playwright fidelity score */
   playwrightScore: PlaywrightScore | null;
-  /** Stage 07 LangSmith evaluation result */
-  langsmithEval: LangSmithEvalResult | null;
+  /** Stage 07 Langfuse evaluation result */
+  langfuseEval: LangfuseEvalResult | null;
   /** Start the migration */
   startMigration: (htmlContent: string, mdContent: string) => void;
   /** Stop the stream */
@@ -82,8 +82,8 @@ const INITIAL_AGENTS: Record<AgentName, AgentState> = {
     messageCount: 0,
     lastMessage: 'Awaiting activation...',
   },
-  langsmith: {
-    name: 'langsmith',
+  langfuse: {
+    name: 'langfuse',
     displayName: 'LLM Eval',
     status: 'idle',
     messageCount: 0,
@@ -116,7 +116,7 @@ export function useMigrationStream(): MigrationStreamState {
   const [zipDownloadUrl, setZipDownloadUrl] = useState<string | null>(null);
   const [debugLoopCount, setDebugLoopCount] = useState(0);
   const [playwrightScore, setPlaywrightScore] = useState<PlaywrightScore | null>(null);
-  const [langsmithEval, setLangsmithEval] = useState<LangSmithEvalResult | null>(null);
+  const [langfuseEval, setLangfuseEval] = useState<LangfuseEvalResult | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   const processEvent = useCallback((event: SSEEvent) => {
@@ -203,15 +203,17 @@ export function useMigrationStream(): MigrationStreamState {
       });
     }
 
-    // Capture LangSmith evaluation result
-    if (event.event_type === 'langsmith_eval' && event.data?.overall !== undefined) {
-      setLangsmithEval({
+    // Capture Langfuse evaluation result
+    if (event.event_type === 'langfuse_eval' && event.data?.overall !== undefined) {
+      setLangfuseEval({
         semantic_fidelity: (event.data.semantic_fidelity as number) || 0,
         code_cleanliness: (event.data.code_cleanliness as number) || 0,
         requirement_alignment: (event.data.requirement_alignment as number) || 0,
         overall: (event.data.overall as number) || 0,
         summary: (event.data.summary as string) || '',
-        run_url: event.data.run_url as string | undefined,
+        trace_id: event.data.trace_id as string | undefined,
+        trace_url: (event.data.trace_url as string) || (event.data.run_url as string) || undefined,
+        run_url: (event.data.run_url as string) || (event.data.trace_url as string) || undefined,
       });
     }
 
@@ -238,7 +240,7 @@ export function useMigrationStream(): MigrationStreamState {
       setZipDownloadUrl(null);
       setDebugLoopCount(0);
       setPlaywrightScore(null);
-      setLangsmithEval(null);
+      setLangfuseEval(null);
 
       // Abort any previous stream
       if (abortRef.current) {
@@ -325,7 +327,7 @@ export function useMigrationStream(): MigrationStreamState {
     zipDownloadUrl,
     debugLoopCount,
     playwrightScore,
-    langsmithEval,
+    langfuseEval,
     startMigration,
     stopStream,
   };

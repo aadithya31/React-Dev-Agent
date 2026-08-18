@@ -7,7 +7,7 @@ export type AgentName =
   | 'validator'
   | 'debugger'
   | 'playwright'
-  | 'langsmith'
+  | 'langfuse'
   | 'orchestrator'
   | 'system';
 
@@ -27,7 +27,7 @@ export type EventType =
   | 'validation_result'
   | 'debug_fix'
   | 'fidelity_score'
-  | 'langsmith_eval'
+  | 'langfuse_eval'
   | 'zip_ready'
   | 'pipeline_complete'
   | 'error';
@@ -80,11 +80,13 @@ export interface PlaywrightScore {
   details: string;
 }
 
-export interface LangSmithEvalResult {
+export interface LangfuseEvalResult {
   semantic_fidelity: number;
   code_cleanliness: number;
   requirement_alignment: number;
   overall: number;
   summary: string;
+  trace_id?: string;
+  trace_url?: string;
   run_url?: string;
 }

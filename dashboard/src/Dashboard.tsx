@@ -6,7 +6,7 @@ import { TerminalLog } from './components/TerminalLog';
 import { OutputDrawer } from './components/OutputDrawer';
 import { InputModal } from './components/InputModal';
 import { FidelityGauge } from './components/FidelityGauge';
-import { LangSmithReport } from './components/LangSmithReport';
+import { LangfuseReport } from './components/LangfuseReport';
 import { useMigrationStream } from './hooks/useMigrationStream';
 
 const Dashboard: React.FC = () => {
@@ -21,7 +21,7 @@ const Dashboard: React.FC = () => {
     zipDownloadUrl,
     debugLoopCount,
     playwrightScore,
-    langsmithEval,
+    langfuseEval,
     startMigration,
     stopStream,
   } = useMigrationStream();
@@ -107,9 +107,9 @@ const Dashboard: React.FC = () => {
         onClose={() => setShowInput(false)}
       />
 
-      {/* LangSmith Report Modal — appears on pipeline complete */}
-      <LangSmithReport
-        evalResult={langsmithEval}
+      {/* Langfuse Report Modal — appears on pipeline complete */}
+      <LangfuseReport
+        evalResult={langfuseEval}
         isVisible={pipelineStatus === 'complete'}
       />
     </div>

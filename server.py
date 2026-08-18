@@ -39,7 +39,7 @@ from project_scaffolder import ProjectScaffolder
 from validators.code_validator import CodeValidator
 from validators.debugger import DebuggerAgent
 from validators.playwright_validator import PlaywrightVisualValidator
-from evals.langsmith_eval import LangSmithEvaluator
+from evals.langfuse_eval import LangfuseEvaluator
 
 # ── Logging ────────────────────────────────────────────────────────────────
 
@@ -81,8 +81,8 @@ class MigrateRequest(BaseModel):
 
 class SSEEvent(BaseModel):
     """Structure of each SSE payload."""
-    event_type: str       # system | agent_start | agent_progress | agent_complete | handoff | component | code_gen | validation_result | debug_fix | fidelity_score | langsmith_eval | pipeline_complete | error
-    agent_name: str       # parser | component | codegen | validator | debugger | playwright | langsmith | orchestrator | system
+    event_type: str       # system | agent_start | agent_progress | agent_complete | handoff | component | code_gen | validation_result | debug_fix | fidelity_score | langfuse_eval | pipeline_complete | error
+    agent_name: str       # parser | component | codegen | validator | debugger | playwright | langfuse | orchestrator | system
     status: str           # idle | active | complete | error
     message: str
     timestamp: str
@@ -144,7 +144,7 @@ async def _migration_stream(
     code_validator = CodeValidator(output_dir="./output")
     debugger_agent = DebuggerAgent()
     playwright_validator = PlaywrightVisualValidator(output_dir="./output")
-    langsmith_evaluator = LangSmithEvaluator()
+    langfuse_evaluator = LangfuseEvaluator()
 
     yield _sse_format(SSEEvent(
         event_type="system",
@@ -688,22 +688,22 @@ async def _migration_stream(
         event_type="handoff",
         agent_name="orchestrator",
         status="active",
-        message="🔄 Stage 06 complete, handing over the baton to Stage 07 — LLM Eval (LangSmith). Running automated quality assessment...",
+        message="🔄 Stage 06 complete, handing over the baton to Stage 07 — LLM Eval (Langfuse). Running automated quality assessment...",
         timestamp=_now(),
         session_id=session_id,
-        data={"from": "playwright", "to": "langsmith"},
+        data={"from": "playwright", "to": "langfuse"},
     ))
     await asyncio.sleep(0.6)
 
     # ══════════════════════════════════════════════════════════════════
-    # STAGE 07: LLM Eval (LangSmith)
+    # STAGE 07: LLM Eval (Langfuse)
     # ══════════════════════════════════════════════════════════════════
 
     yield _sse_format(SSEEvent(
         event_type="agent_start",
-        agent_name="langsmith",
+        agent_name="langfuse",
         status="active",
-        message="🧪 STAGE 07 — LLM Eval (LangSmith) engaged. Running LLM-as-a-judge evaluation...",
+        message="🧪 STAGE 07 — LLM Eval (Langfuse) engaged. Running LLM-as-a-judge evaluation...",
         timestamp=_now(),
         session_id=session_id,
     ))
@@ -711,26 +711,27 @@ async def _migration_stream(
 
     eval_result = None
     try:
-        eval_result = await langsmith_evaluator.evaluate(
+        eval_result = await langfuse_evaluator.evaluate(
             result,
             original_html=html_content,
             original_md=md_content,
             fidelity_score=pw_score.score if pw_score else 0,
+            session_id=session_id,
         )
     except Exception as exc:
         yield _sse_format(SSEEvent(
             event_type="error",
-            agent_name="langsmith",
+            agent_name="langfuse",
             status="error",
-            message=f"⚠️ LangSmith evaluation failed (non-fatal): {exc}",
+            message=f"⚠️ Langfuse evaluation failed (non-fatal): {exc}",
             timestamp=_now(),
             session_id=session_id,
         ))
 
     if eval_result and eval_result.overall > 0:
         yield _sse_format(SSEEvent(
-            event_type="langsmith_eval",
-            agent_name="langsmith",
+            event_type="langfuse_eval",
+            agent_name="langfuse",
             status="complete",
             message=f"📋 STAGE 07 — LLM Eval Complete. Overall: {eval_result.overall:.0f}/100 — {eval_result.summary[:120]}",
             timestamp=_now(),
@@ -741,15 +742,17 @@ async def _migration_stream(
                 "requirement_alignment": eval_result.requirement_alignment,
                 "overall": eval_result.overall,
                 "summary": eval_result.summary,
-                "run_url": eval_result.run_url,
+                "trace_id": eval_result.trace_id,
+                "trace_url": eval_result.trace_url,
+                "run_url": eval_result.trace_url,
             },
         ))
     else:
         yield _sse_format(SSEEvent(
-            event_type="langsmith_eval",
-            agent_name="langsmith",
+            event_type="langfuse_eval",
+            agent_name="langfuse",
             status="complete",
-            message="📋 STAGE 07 — LLM Eval skipped (no API key configured).",
+            message="📋 STAGE 07 — LLM Eval skipped (no Langfuse API keys configured).",
             timestamp=_now(),
             session_id=session_id,
             data={"overall": 0, "summary": "Evaluation skipped."},
@@ -758,9 +761,9 @@ async def _migration_stream(
 
     yield _sse_format(SSEEvent(
         event_type="agent_complete",
-        agent_name="langsmith",
+        agent_name="langfuse",
         status="complete",
-        message="✅ STAGE 07 — LLM Eval (LangSmith) COMPLETE.",
+        message="✅ STAGE 07 — LLM Eval (Langfuse) COMPLETE.",
         timestamp=_now(),
         session_id=session_id,
     ))
@@ -847,9 +850,9 @@ async def _migration_stream(
             "validation_passed": validation_passed,
             "fidelity_score": pw_score.score if pw_score else 0,
             "fidelity_breakdown": pw_score.breakdown if pw_score else {},
-            "langsmith_overall": eval_result.overall if eval_result else 0,
-            "langsmith_summary": eval_result.summary if eval_result else "",
-            "langsmith_eval": eval_result.model_dump() if eval_result else {},
+            "langfuse_overall": eval_result.overall if eval_result else 0,
+            "langfuse_summary": eval_result.summary if eval_result else "",
+            "langfuse_eval": eval_result.model_dump() if eval_result else {},
         },
     ))
 
@@ -881,7 +884,7 @@ async def health():
         "status": "operational",
         "service": "React Dev Agent — Mission Control",
         "timestamp": _now(),
-        "agents": ["parser", "component", "codegen", "validator", "debugger", "playwright", "langsmith"],
+        "agents": ["parser", "component", "codegen", "validator", "debugger", "playwright", "langfuse"],
         "pipeline_stages": 7,
     }
 

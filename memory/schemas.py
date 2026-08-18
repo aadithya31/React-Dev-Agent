@@ -290,21 +290,18 @@ class PlaywrightScore(BaseModel):
     details: str = Field(default="", description="Human-readable comparison summary.")
 
 
-class LangSmithEvalResult(BaseModel):
-    """Output from Stage 07 — LLM Eval (LangSmith)."""
+class LangfuseEvalResult(BaseModel):
+    """Output from Stage 07 — LLM Eval (Langfuse)."""
     semantic_fidelity: float = Field(default=0.0, ge=0.0, le=100.0)
     code_cleanliness: float = Field(default=0.0, ge=0.0, le=100.0)
     requirement_alignment: float = Field(default=0.0, ge=0.0, le=100.0)
     overall: float = Field(default=0.0, ge=0.0, le=100.0)
     summary: str = Field(default="", description="LLM judge summary narrative.")
-    traces: list[dict[str, Any]] = Field(
-        default_factory=list, description="LangSmith trace references."
+    trace_id: Optional[str] = Field(
+        default=None, description="Langfuse Trace ID."
     )
-    feedback_tokens: dict[str, Any] = Field(
-        default_factory=dict, description="Raw feedback tokens from evaluation."
-    )
-    run_url: Optional[str] = Field(
-        default=None, description="URL to the LangSmith run dashboard."
+    trace_url: Optional[str] = Field(
+        default=None, description="URL to the Langfuse trace in dashboard."
     )
 
 
@@ -318,5 +315,5 @@ class PipelineState(BaseModel):
     )
     debug_attempt_count: int = Field(default=0, description="Number of Stage 04/05 loop iterations.")
     playwright_score: Optional[PlaywrightScore] = Field(default=None)
-    langsmith_eval: Optional[LangSmithEvalResult] = Field(default=None)
+    langfuse_eval: Optional[LangfuseEvalResult] = Field(default=None)
     current_stage: Optional[str] = Field(default=None)

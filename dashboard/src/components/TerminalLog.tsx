@@ -13,7 +13,7 @@ const AGENT_COLOR_MAP: Record<string, string> = {
   validator: 'text-rose-400',
   debugger: 'text-orange-400',
   playwright: 'text-sky-400',
-  langsmith: 'text-fuchsia-400',
+  langfuse: 'text-fuchsia-400',
   orchestrator: 'text-amber-400',
   system: 'text-slate-500',
 };

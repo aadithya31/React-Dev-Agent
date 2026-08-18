@@ -1,14 +1,14 @@
 import React, { useState } from 'react';
 import { FlaskConical, X, ExternalLink, Award, Sparkles, Code2, Target } from 'lucide-react';
-import type { LangSmithEvalResult } from '../types';
+import type { LangfuseEvalResult } from '../types';
 
-interface LangSmithReportProps {
-  evalResult: LangSmithEvalResult | null;
+interface LangfuseReportProps {
+  evalResult: LangfuseEvalResult | null;
   isVisible: boolean;
 }
 
 const DIMENSIONS: {
-  key: keyof Pick<LangSmithEvalResult, 'semantic_fidelity' | 'code_cleanliness' | 'requirement_alignment'>;
+  key: keyof Pick<LangfuseEvalResult, 'semantic_fidelity' | 'code_cleanliness' | 'requirement_alignment'>;
   label: string;
   icon: React.ReactNode;
   color: string;
@@ -37,13 +37,15 @@ const DIMENSIONS: {
   },
 ];
 
-export const LangSmithReport: React.FC<LangSmithReportProps> = ({ evalResult, isVisible }) => {
+export const LangfuseReport: React.FC<LangfuseReportProps> = ({ evalResult, isVisible }) => {
   const [isDismissed, setIsDismissed] = useState(false);
 
   if (!evalResult || !isVisible || isDismissed || evalResult.overall === 0) return null;
 
   const overallColor = evalResult.overall >= 70 ? 'text-emerald-400' :
                         evalResult.overall >= 40 ? 'text-amber-400' : 'text-red-400';
+
+  const traceUrl = evalResult.trace_url || evalResult.run_url;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
@@ -59,7 +61,7 @@ export const LangSmithReport: React.FC<LangSmithReportProps> = ({ evalResult, is
                 MISSION DEBRIEF
               </h2>
               <p className="font-mono text-[9px] text-slate-500">
-                LangSmith LLM-as-a-Judge Evaluation Report
+                Langfuse LLM-as-a-Judge Evaluation Report
               </p>
             </div>
           </div>
@@ -129,19 +131,19 @@ export const LangSmithReport: React.FC<LangSmithReportProps> = ({ evalResult, is
 
         {/* Footer */}
         <div className="flex items-center justify-between px-5 py-3 border-t border-slate-800/50">
-          {evalResult.run_url ? (
+          {traceUrl ? (
             <a
-              href={evalResult.run_url}
+              href={traceUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="flex items-center gap-1.5 font-mono text-[9px] text-fuchsia-400 hover:text-fuchsia-300 transition-colors"
             >
               <ExternalLink className="w-3 h-3" />
-              View in LangSmith
+              View in Langfuse
             </a>
           ) : (
             <span className="font-mono text-[9px] text-slate-600">
-              LangSmith traces not available
+              Langfuse traces not available
             </span>
           )}
           <button

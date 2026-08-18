@@ -1,10 +1,10 @@
 """
-Stage 07 — LLM Eval (LangSmith).
+Stage 07 — LLM Eval (Langfuse).
 
 Runs automated LLM-as-a-judge evaluations assessing semantic fidelity,
-code cleanliness, and requirement alignment. Integrates with the LangSmith
-SDK for experiment tracing when available, with a standalone Gemini-based
-fallback for evaluation.
+code cleanliness, and requirement alignment. Integrates with the Langfuse
+SDK for experiment tracing and score tracking when available, with a standalone
+Gemini-based fallback for evaluation.
 """
 
 from __future__ import annotations
@@ -16,18 +16,18 @@ import os
 import re
 from typing import Any, Optional
 
-from memory.schemas import CodeGenResult, LangSmithEvalResult
+from memory.schemas import CodeGenResult, LangfuseEvalResult
 
 logger = logging.getLogger(__name__)
 
-# Try to import LangSmith SDK
+# Try to import Langfuse SDK
 try:
-    from langsmith import Client as LangSmithClient
+    from langfuse import Langfuse
 
-    LANGSMITH_AVAILABLE = True
+    LANGFUSE_AVAILABLE = True
 except ImportError:
-    LANGSMITH_AVAILABLE = False
-    logger.info("langsmith SDK not installed — LangSmith tracing disabled.")
+    LANGFUSE_AVAILABLE = False
+    logger.info("langfuse SDK not installed — Langfuse tracing disabled.")
 
 # Try to import Gemini for standalone LLM-as-a-judge
 try:
@@ -38,33 +38,39 @@ except ImportError:
     GENAI_AVAILABLE = False
 
 
-class LangSmithEvaluator:
+class LangfuseEvaluator:
     """
-    LLM-as-a-judge evaluator for migration quality assessment.
+    LLM-as-a-judge evaluator for migration quality assessment integrated with Langfuse.
 
     Evaluates generated React code on three dimensions:
     1. Semantic Fidelity — does the output preserve the original HTML's meaning?
     2. Code Cleanliness — is the code well-structured, idiomatic React/TS?
     3. Requirement Alignment — does it follow React + Tailwind CSS best practices?
 
-    Integrates with LangSmith for tracing and experiment logging when available.
-    Falls back to standalone Gemini evaluation otherwise.
+    Integrates with Langfuse for tracing and score logging.
     """
 
     def __init__(self) -> None:
-        self.name = "LangSmithEvaluator"
-        self._langsmith_client: Optional[Any] = None
+        self.name = "LangfuseEvaluator"
+        self._langfuse_client: Optional[Any] = None
         self._genai_model: Optional[Any] = None
 
-        # Initialize LangSmith client if available
-        if LANGSMITH_AVAILABLE:
-            api_key = os.getenv("LANGSMITH_API_KEY", "")
-            if api_key and api_key != "your_langsmith_api_key_here":
+        # Initialize Langfuse client if available
+        if LANGFUSE_AVAILABLE:
+            pub_key = os.getenv("LANGFUSE_PUBLIC_KEY", "")
+            sec_key = os.getenv("LANGFUSE_SECRET_KEY", "")
+            host = os.getenv("LANGFUSE_HOST", "https://us.cloud.langfuse.com")
+
+            if pub_key and pub_key != "your_langfuse_public_key_here" and sec_key and sec_key != "your_langfuse_secret_key_here":
                 try:
-                    self._langsmith_client = LangSmithClient(api_key=api_key)
-                    logger.info("[%s] LangSmith tracing enabled.", self.name)
+                    self._langfuse_client = Langfuse(
+                        public_key=pub_key,
+                        secret_key=sec_key,
+                        host=host,
+                    )
+                    logger.info("[%s] Langfuse telemetry enabled (host=%s).", self.name, host)
                 except Exception as exc:
-                    logger.warning("[%s] LangSmith init failed: %s", self.name, exc)
+                    logger.warning("[%s] Langfuse init failed: %s", self.name, exc)
 
         # Initialize Gemini for evaluation
         if GENAI_AVAILABLE:
@@ -83,22 +89,24 @@ class LangSmithEvaluator:
         original_html: str,
         original_md: str = "",
         fidelity_score: int = 0,
-    ) -> LangSmithEvalResult:
+        session_id: str = "",
+    ) -> LangfuseEvalResult:
         """
-        Run LLM-as-a-judge evaluation on the generated code.
+        Run LLM-as-a-judge evaluation on the generated code and log trace to Langfuse.
 
         Args:
             result: CodeGenResult with generated component files.
             original_html: Original HTML that was migrated.
             original_md: Original Markdown context.
             fidelity_score: Playwright fidelity score from Stage 06.
+            session_id: Optional session identifier.
 
         Returns:
-            LangSmithEvalResult with evaluation scores and summary.
+            LangfuseEvalResult with evaluation scores and trace URL.
         """
         if not self._genai_model:
             logger.warning("[%s] No LLM available for evaluation.", self.name)
-            return LangSmithEvalResult(
+            return LangfuseEvalResult(
                 summary="Evaluation skipped — no LLM API key configured.",
                 overall=0.0,
             )
@@ -119,16 +127,16 @@ class LangSmithEvaluator:
 
             eval_result = self._parse_eval_response(response.text)
 
-            # Log to LangSmith if available
-            run_url = None
-            if self._langsmith_client:
+            # Log to Langfuse if available
+            if self._langfuse_client:
                 try:
-                    run_url = await self._log_to_langsmith(
-                        original_html, code_listing, eval_result
+                    trace_id, trace_url = await self._log_to_langfuse(
+                        original_html, code_listing, eval_result, session_id
                     )
-                    eval_result.run_url = run_url
+                    eval_result.trace_id = trace_id
+                    eval_result.trace_url = trace_url
                 except Exception as exc:
-                    logger.warning("[%s] LangSmith logging failed: %s", self.name, exc)
+                    logger.warning("[%s] Langfuse logging failed: %s", self.name, exc)
 
             logger.info(
                 "[%s] Evaluation complete — Overall: %.1f/100",
@@ -139,7 +147,7 @@ class LangSmithEvaluator:
 
         except Exception as exc:
             logger.exception("[%s] Evaluation failed: %s", self.name, exc)
-            return LangSmithEvalResult(
+            return LangfuseEvalResult(
                 summary=f"Evaluation failed: {exc}",
                 overall=0.0,
             )
@@ -202,7 +210,7 @@ Respond with ONLY a valid JSON object (no markdown fences):
 }}
 """
 
-    def _parse_eval_response(self, response_text: str) -> LangSmithEvalResult:
+    def _parse_eval_response(self, response_text: str) -> LangfuseEvalResult:
         """Parse the LLM evaluation response into a structured result."""
         text = response_text.strip()
 
@@ -214,7 +222,7 @@ Respond with ONLY a valid JSON object (no markdown fences):
 
         try:
             data = json.loads(text)
-            return LangSmithEvalResult(
+            return LangfuseEvalResult(
                 semantic_fidelity=float(data.get("semantic_fidelity", 0)),
                 code_cleanliness=float(data.get("code_cleanliness", 0)),
                 requirement_alignment=float(data.get("requirement_alignment", 0)),
@@ -223,14 +231,13 @@ Respond with ONLY a valid JSON object (no markdown fences):
             )
         except (json.JSONDecodeError, ValueError) as exc:
             logger.warning("[%s] Failed to parse eval response: %s", self.name, exc)
-            # Try to extract scores with regex
             scores: dict[str, float] = {}
             for key in ["semantic_fidelity", "code_cleanliness", "requirement_alignment", "overall"]:
                 match = re.search(rf'"{key}":\s*(\d+\.?\d*)', text)
                 if match:
                     scores[key] = float(match.group(1))
 
-            return LangSmithEvalResult(
+            return LangfuseEvalResult(
                 semantic_fidelity=scores.get("semantic_fidelity", 0.0),
                 code_cleanliness=scores.get("code_cleanliness", 0.0),
                 requirement_alignment=scores.get("requirement_alignment", 0.0),
@@ -238,29 +245,69 @@ Respond with ONLY a valid JSON object (no markdown fences):
                 summary=text[:200] if not scores else "Parsed from partial response.",
             )
 
-    async def _log_to_langsmith(
+    async def _log_to_langfuse(
         self,
         original_html: str,
         code_listing: str,
-        eval_result: LangSmithEvalResult,
-    ) -> Optional[str]:
-        """Log evaluation results to LangSmith as a traced run."""
-        project_name = os.getenv("LANGSMITH_PROJECT", "react-dev-agent")
-
-        run = await asyncio.to_thread(
-            self._langsmith_client.create_run,
-            name="migration_evaluation",
-            run_type="evaluation",
-            project_name=project_name,
-            inputs={"original_html_length": len(original_html)},
-            outputs={
+        eval_result: LangfuseEvalResult,
+        session_id: str = "",
+    ) -> tuple[Optional[str], Optional[str]]:
+        """Log evaluation results to Langfuse as a trace with evaluation scores."""
+        trace = await asyncio.to_thread(
+            self._langfuse_client.trace,
+            name="react_migration_eval",
+            session_id=session_id or None,
+            input={"original_html_length": len(original_html)},
+            output={
+                "overall_score": eval_result.overall,
+                "summary": eval_result.summary,
+            },
+            metadata={
                 "semantic_fidelity": eval_result.semantic_fidelity,
                 "code_cleanliness": eval_result.code_cleanliness,
                 "requirement_alignment": eval_result.requirement_alignment,
-                "overall": eval_result.overall,
-                "summary": eval_result.summary,
             },
         )
 
-        logger.info("[%s] Logged evaluation to LangSmith project: %s", self.name, project_name)
-        return None  # LangSmith client may not return URL directly
+        # Log individual evaluation metrics to Langfuse
+        await asyncio.to_thread(
+            trace.score,
+            name="semantic_fidelity",
+            value=eval_result.semantic_fidelity / 100.0,
+            comment="HTML to React structural preservation score",
+        )
+
+        await asyncio.to_thread(
+            trace.score,
+            name="code_cleanliness",
+            value=eval_result.code_cleanliness / 100.0,
+            comment="TypeScript & modularization score",
+        )
+
+        await asyncio.to_thread(
+            trace.score,
+            name="requirement_alignment",
+            value=eval_result.requirement_alignment / 100.0,
+            comment="Tailwind CSS & React best practices score",
+        )
+
+        await asyncio.to_thread(
+            trace.score,
+            name="overall_quality",
+            value=eval_result.overall / 100.0,
+            comment=eval_result.summary,
+        )
+
+        await asyncio.to_thread(self._langfuse_client.flush)
+
+        trace_id = getattr(trace, "id", None)
+        host = os.getenv("LANGFUSE_HOST", "https://us.cloud.langfuse.com").rstrip("/")
+        trace_url = f"{host}/trace/{trace_id}" if trace_id else None
+
+        logger.info(
+            "[%s] Logged trace to Langfuse (trace_id=%s, url=%s)",
+            self.name,
+            trace_id,
+            trace_url,
+        )
+        return trace_id, trace_url

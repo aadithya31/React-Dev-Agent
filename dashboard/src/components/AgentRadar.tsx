@@ -92,7 +92,7 @@ const AGENT_CONFIGS: {
     stageNum: '06',
   },
   {
-    key: 'langsmith',
+    key: 'langfuse',
     icon: <FlaskConical className="w-4 h-4" />,
     color: 'text-fuchsia-400',
     glowClass: 'glow-fuchsia',
@@ -110,7 +110,7 @@ const GLOW_COLORS: Record<string, string> = {
   validator: 'rgba(244,63,94,0.1)',
   debugger: 'rgba(249,115,22,0.1)',
   playwright: 'rgba(14,165,233,0.1)',
-  langsmith: 'rgba(217,70,239,0.1)',
+  langfuse: 'rgba(217,70,239,0.1)',
 };
 
 const BAR_COLORS: Record<string, string> = {
@@ -120,7 +120,7 @@ const BAR_COLORS: Record<string, string> = {
   validator: 'bg-rose-400',
   debugger: 'bg-orange-400',
   playwright: 'bg-sky-400',
-  langsmith: 'bg-fuchsia-400',
+  langfuse: 'bg-fuchsia-400',
 };
 
 const StatusIcon: React.FC<{ status: string; color: string }> = ({ status, color }) => {
