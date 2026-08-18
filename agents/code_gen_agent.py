@@ -4,13 +4,17 @@ Agent 3 — React Code Generation Agent.
 Traverses the finalized component subgraph from the Graphiti memory layer
 and renders production-ready React functional components in TypeScript
 with Tailwind CSS utility-first styling.
+
+Now includes Playwright-powered visual validation: after generating code,
+each component is rendered in a headless browser and screenshotted for
+visual grounding context.
 """
 
 from __future__ import annotations
 
 import logging
 import textwrap
-from typing import Optional
+from typing import Any, Callable, Optional
 
 from memory.graphiti_client import GraphitiClient
 from memory.schemas import (
@@ -23,6 +27,15 @@ from memory.schemas import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Try to import the visual validator; gracefully degrade
+try:
+    from visual_validator import VisualValidator
+
+    VISUAL_VALIDATOR_AVAILABLE = True
+except ImportError:
+    VISUAL_VALIDATOR_AVAILABLE = False
+    logger.info("Visual validator not available — skipping visual grounding.")
 
 
 class CodeGenAgent:
@@ -38,12 +51,32 @@ class CodeGenAgent:
     - Child component rendering
     """
 
-    def __init__(self, graphiti: GraphitiClient) -> None:
+    def __init__(
+        self,
+        graphiti: GraphitiClient,
+        enable_visual_validation: bool = True,
+        output_dir: str = "./output",
+    ) -> None:
         self.name = "CodeGenAgent"
         self.graphiti = graphiti
+        self.enable_visual_validation = enable_visual_validation and VISUAL_VALIDATOR_AVAILABLE
+        self.output_dir = output_dir
 
-    def run(self, root_component_id: str) -> CodeGenResult:
-        """Generate React component files for the entire subtree."""
+    async def run(
+        self,
+        root_component_id: str,
+        session_id: str = "default",
+        on_screenshot: Optional[Callable[[str, str], None]] = None,
+    ) -> CodeGenResult:
+        """
+        Generate React component files for the entire subtree.
+
+        Args:
+            root_component_id: ID of the root component to generate from.
+            session_id: Session identifier for screenshot organization.
+            on_screenshot: Optional callback(component_name, screenshot_path)
+                          invoked after each component screenshot is captured.
+        """
         logger.info("[%s] Starting code generation from root: %s", self.name, root_component_id)
 
         # Fetch the full subgraph
@@ -77,7 +110,40 @@ class CodeGenAgent:
 
         logger.info("[%s] Generated %d component files.", self.name, len(files))
 
-        return CodeGenResult(files=files, index_file=index_content)
+        result = CodeGenResult(files=files, index_file=index_content)
+
+        # ── Visual validation via Playwright ──────────────────────────
+        if self.enable_visual_validation:
+            logger.info("[%s] Running Playwright visual validation...", self.name)
+            try:
+                validator = VisualValidator(output_dir=self.output_dir)
+                screenshots = await validator.validate(
+                    result,
+                    session_id=session_id,
+                    on_screenshot=on_screenshot,
+                )
+                result.screenshots = screenshots
+
+                # Attach screenshot paths to individual files
+                for gen_file in result.files:
+                    comp_name = gen_file.file_name.replace(".tsx", "")
+                    if comp_name in screenshots:
+                        gen_file.screenshot_path = screenshots[comp_name]
+
+                logger.info(
+                    "[%s] Visual validation complete: %d/%d screenshots captured.",
+                    self.name,
+                    len(screenshots),
+                    len(files),
+                )
+            except Exception as exc:
+                logger.warning(
+                    "[%s] Visual validation failed (non-fatal): %s", self.name, exc
+                )
+        else:
+            logger.info("[%s] Visual validation skipped (disabled or unavailable).", self.name)
+
+        return result
 
     # ── Code generation ────────────────────────────────────────────────
 

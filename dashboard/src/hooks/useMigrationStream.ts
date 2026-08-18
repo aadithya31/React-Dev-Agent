@@ -6,6 +6,8 @@ import type {
   GeneratedFile,
   ComponentInfo,
   PipelineStatus,
+  PlaywrightScore,
+  LangSmithEvalResult,
 } from '../types';
 
 interface MigrationStreamState {
@@ -23,6 +25,14 @@ interface MigrationStreamState {
   isStreaming: boolean;
   /** Total events received */
   eventCount: number;
+  /** URL to download the project zip */
+  zipDownloadUrl: string | null;
+  /** Stage 04/05 debug loop count */
+  debugLoopCount: number;
+  /** Stage 06 Playwright fidelity score */
+  playwrightScore: PlaywrightScore | null;
+  /** Stage 07 LangSmith evaluation result */
+  langsmithEval: LangSmithEvalResult | null;
   /** Start the migration */
   startMigration: (htmlContent: string, mdContent: string) => void;
   /** Stop the stream */
@@ -32,7 +42,7 @@ interface MigrationStreamState {
 const INITIAL_AGENTS: Record<AgentName, AgentState> = {
   parser: {
     name: 'parser',
-    displayName: 'Structural Parser',
+    displayName: 'Structural Identifier',
     status: 'idle',
     messageCount: 0,
     lastMessage: 'Awaiting activation...',
@@ -47,6 +57,34 @@ const INITIAL_AGENTS: Record<AgentName, AgentState> = {
   codegen: {
     name: 'codegen',
     displayName: 'Code Generator',
+    status: 'idle',
+    messageCount: 0,
+    lastMessage: 'Awaiting activation...',
+  },
+  validator: {
+    name: 'validator',
+    displayName: 'Code Validator',
+    status: 'idle',
+    messageCount: 0,
+    lastMessage: 'Awaiting activation...',
+  },
+  debugger: {
+    name: 'debugger',
+    displayName: 'Debugger',
+    status: 'idle',
+    messageCount: 0,
+    lastMessage: 'Awaiting activation...',
+  },
+  playwright: {
+    name: 'playwright',
+    displayName: 'Visual Validator',
+    status: 'idle',
+    messageCount: 0,
+    lastMessage: 'Awaiting activation...',
+  },
+  langsmith: {
+    name: 'langsmith',
+    displayName: 'LLM Eval',
     status: 'idle',
     messageCount: 0,
     lastMessage: 'Awaiting activation...',
@@ -75,6 +113,10 @@ export function useMigrationStream(): MigrationStreamState {
   const [pipelineStatus, setPipelineStatus] = useState<PipelineStatus>('standby');
   const [isStreaming, setIsStreaming] = useState(false);
   const [eventCount, setEventCount] = useState(0);
+  const [zipDownloadUrl, setZipDownloadUrl] = useState<string | null>(null);
+  const [debugLoopCount, setDebugLoopCount] = useState(0);
+  const [playwrightScore, setPlaywrightScore] = useState<PlaywrightScore | null>(null);
+  const [langsmithEval, setLangsmithEval] = useState<LangSmithEvalResult | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   const processEvent = useCallback((event: SSEEvent) => {
@@ -112,6 +154,24 @@ export function useMigrationStream(): MigrationStreamState {
       setGeneratedFiles((prev) => [...prev, file]);
     }
 
+    // Attach screenshot URLs to generated files
+    if (event.event_type === 'visual_validation' && event.data?.screenshot_url) {
+      const compName = event.data.component_name as string;
+      const screenshotUrl = event.data.screenshot_url as string;
+      setGeneratedFiles((prev) =>
+        prev.map((f) =>
+          f.file_name === `${compName}.tsx`
+            ? { ...f, screenshot_url: screenshotUrl }
+            : f
+        )
+      );
+    }
+
+    // Capture zip download URL
+    if (event.event_type === 'zip_ready' && event.data?.download_url) {
+      setZipDownloadUrl(event.data.download_url as string);
+    }
+
     // Collect component info
     if (event.event_type === 'component' && event.data?.component_id) {
       const comp: ComponentInfo = {
@@ -125,6 +185,34 @@ export function useMigrationStream(): MigrationStreamState {
         children_count: event.data.children_count as number,
       };
       setComponents((prev) => [...prev, comp]);
+    }
+
+    // Track debug loop count
+    if (event.event_type === 'validation_result' && event.data?.loop_iteration) {
+      setDebugLoopCount(event.data.loop_iteration as number);
+    }
+
+    // Capture Playwright fidelity score
+    if (event.event_type === 'fidelity_score' && event.data?.score !== undefined) {
+      setPlaywrightScore({
+        score: event.data.score as number,
+        breakdown: (event.data.breakdown as Record<string, number>) || {},
+        details: (event.data.details as string) || '',
+        original_screenshot: event.data.original_screenshot as string | undefined,
+        generated_screenshot: event.data.generated_screenshot as string | undefined,
+      });
+    }
+
+    // Capture LangSmith evaluation result
+    if (event.event_type === 'langsmith_eval' && event.data?.overall !== undefined) {
+      setLangsmithEval({
+        semantic_fidelity: (event.data.semantic_fidelity as number) || 0,
+        code_cleanliness: (event.data.code_cleanliness as number) || 0,
+        requirement_alignment: (event.data.requirement_alignment as number) || 0,
+        overall: (event.data.overall as number) || 0,
+        summary: (event.data.summary as string) || '',
+        run_url: event.data.run_url as string | undefined,
+      });
     }
 
     // Pipeline status transitions
@@ -147,6 +235,10 @@ export function useMigrationStream(): MigrationStreamState {
       setPipelineStatus('orbiting');
       setIsStreaming(true);
       setEventCount(0);
+      setZipDownloadUrl(null);
+      setDebugLoopCount(0);
+      setPlaywrightScore(null);
+      setLangsmithEval(null);
 
       // Abort any previous stream
       if (abortRef.current) {
@@ -230,6 +322,10 @@ export function useMigrationStream(): MigrationStreamState {
     pipelineStatus,
     isStreaming,
     eventCount,
+    zipDownloadUrl,
+    debugLoopCount,
+    playwrightScore,
+    langsmithEval,
     startMigration,
     stopStream,
   };

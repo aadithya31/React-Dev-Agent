@@ -108,6 +108,12 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="h-5 w-px bg-slate-700/50" />
 
         <div className="font-mono text-[11px] text-slate-500">
+          STAGES: <span className="text-violet-400">07</span>
+        </div>
+
+        <div className="h-5 w-px bg-slate-700/50" />
+
+        <div className="font-mono text-[11px] text-slate-500">
           EVENTS: <span className="text-cyan-400">{eventCount.toString().padStart(4, '0')}</span>
         </div>
       </div>

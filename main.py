@@ -9,9 +9,14 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import asyncio
 import logging
 import sys
 from pathlib import Path
+
+from dotenv import load_dotenv
+
+load_dotenv()
 
 from orchestrator import MigrationOrchestrator
 
@@ -118,7 +123,7 @@ def main() -> int:
     )
 
     try:
-        result = orchestrator.run(html_content, md_content)
+        result = asyncio.run(orchestrator.run(html_content, md_content))
 
         # Print summary
         summary = orchestrator.get_pipeline_summary()

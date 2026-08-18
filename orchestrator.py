@@ -12,6 +12,7 @@ writes generated files to the output directory.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from pathlib import Path
@@ -63,7 +64,7 @@ class MigrationOrchestrator:
             self.graphiti,
         )
 
-    def run(self, html_content: str, md_content: str = "") -> CodeGenResult:
+    async def run(self, html_content: str, md_content: str = "") -> CodeGenResult:
         """
         Execute the full migration pipeline.
 
@@ -106,7 +107,7 @@ class MigrationOrchestrator:
             logger.error("No root component identified. Aborting code generation.")
             return CodeGenResult()
 
-        result: CodeGenResult = self.code_gen_agent.run(
+        result: CodeGenResult = await self.code_gen_agent.run(
             component_map.root_component_id
         )
         logger.info("  → Generated %d component files", len(result.files))

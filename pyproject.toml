@@ -5,6 +5,10 @@ description = "Multi-agent platform for migrating legacy HTML to React + Tailwin
 requires-python = ">=3.11"
 dependencies = [
     "pydantic>=2.0",
+    "fastapi>=0.115.0",
+    "uvicorn>=0.32.0",
+    "playwright>=1.48.0",
+    "python-dotenv>=1.0.0",
 ]
 
 [project.optional-dependencies]
@@ -14,6 +18,12 @@ neo4j = [
 dev = [
     "pytest>=8.0",
     "ruff>=0.4",
+]
+langsmith = [
+    "langsmith>=0.1.0",
+]
+eval = [
+    "scikit-image>=0.22.0",
 ]
 
 [project.scripts]

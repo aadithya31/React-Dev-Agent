@@ -70,6 +70,18 @@ html, body, #root {
 .glow-violet {
   box-shadow: 0 0 15px var(--glow-violet), inset 0 0 15px rgba(139, 92, 246, 0.03);
 }
+.glow-rose {
+  box-shadow: 0 0 15px rgba(244, 63, 94, 0.15), inset 0 0 15px rgba(244, 63, 94, 0.03);
+}
+.glow-orange {
+  box-shadow: 0 0 15px rgba(249, 115, 22, 0.15), inset 0 0 15px rgba(249, 115, 22, 0.03);
+}
+.glow-sky {
+  box-shadow: 0 0 15px rgba(14, 165, 233, 0.15), inset 0 0 15px rgba(14, 165, 233, 0.03);
+}
+.glow-fuchsia {
+  box-shadow: 0 0 15px rgba(217, 70, 239, 0.15), inset 0 0 15px rgba(217, 70, 239, 0.03);
+}
 
 /* ── Animations ───────────────────────────────────────────────── */
 @keyframes pulse-glow {
@@ -210,6 +222,12 @@ html, body, #root {
 .text-glow-violet {
   text-shadow: 0 0 10px rgba(139, 92, 246, 0.5), 0 0 20px rgba(139, 92, 246, 0.2);
 }
+.text-glow-rose {
+  text-shadow: 0 0 10px rgba(244, 63, 94, 0.5), 0 0 20px rgba(244, 63, 94, 0.2);
+}
+.text-glow-fuchsia {
+  text-shadow: 0 0 10px rgba(217, 70, 239, 0.5), 0 0 20px rgba(217, 70, 239, 0.2);
+}
 
 /* ── Scan line overlay ────────────────────────────────────────── */
 .scanline-overlay::after {
@@ -224,4 +242,14 @@ html, body, #root {
     rgba(0, 0, 0, 0.03) 4px
   );
   border-radius: inherit;
+}
+
+/* ── Handoff neon pulse border ────────────────────────────────── */
+@keyframes neon-pulse {
+  0%, 100% { border-color: rgba(245, 158, 11, 0.3); box-shadow: 0 0 5px rgba(245, 158, 11, 0.1); }
+  50% { border-color: rgba(245, 158, 11, 0.6); box-shadow: 0 0 15px rgba(245, 158, 11, 0.2); }
+}
+
+.neon-pulse-border {
+  animation: neon-pulse 2s ease-in-out infinite;
 }

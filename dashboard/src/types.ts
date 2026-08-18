@@ -1,7 +1,20 @@
 /* ── SSE Event & Agent Types ───────────────────────────────────── */
 
-export type AgentName = 'parser' | 'component' | 'codegen' | 'orchestrator' | 'system';
+export type AgentName =
+  | 'parser'
+  | 'component'
+  | 'codegen'
+  | 'validator'
+  | 'debugger'
+  | 'playwright'
+  | 'langsmith'
+  | 'orchestrator'
+  | 'system';
+
 export type AgentStatus = 'idle' | 'active' | 'complete' | 'error';
+
+export type StageStatus = 'QUEUED' | 'RUNNING' | 'SUCCESS' | 'RETRYING' | 'FAILED';
+
 export type EventType =
   | 'system'
   | 'agent_start'
@@ -10,6 +23,12 @@ export type EventType =
   | 'handoff'
   | 'component'
   | 'code_gen'
+  | 'visual_validation'
+  | 'validation_result'
+  | 'debug_fix'
+  | 'fidelity_score'
+  | 'langsmith_eval'
+  | 'zip_ready'
   | 'pipeline_complete'
   | 'error';
 
@@ -39,6 +58,7 @@ export interface GeneratedFile {
   content: string;
   component_id: string;
   line_count: number;
+  screenshot_url?: string;
 }
 
 export interface ComponentInfo {
@@ -50,4 +70,21 @@ export interface ComponentInfo {
   props_count: number;
   state_count: number;
   children_count: number;
+}
+
+export interface PlaywrightScore {
+  score: number;
+  original_screenshot?: string;
+  generated_screenshot?: string;
+  breakdown: Record<string, number>;
+  details: string;
+}
+
+export interface LangSmithEvalResult {
+  semantic_fidelity: number;
+  code_cleanliness: number;
+  requirement_alignment: number;
+  overall: number;
+  summary: string;
+  run_url?: string;
 }

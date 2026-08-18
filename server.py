@@ -5,11 +5,14 @@ Provides:
 - POST /api/migrate  — accepts HTML/MD, streams SSE events through the pipeline
 - GET  /api/health   — system health check
 - GET  /api/examples — returns sample HTML/MD for demo purposes
+- GET  /api/download/{session_id} — download the generated project as .zip
+- GET  /api/screenshots/{session_id}/{component} — serve component screenshots
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import time
@@ -18,9 +21,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, AsyncGenerator
 
+from dotenv import load_dotenv
+
+load_dotenv()
+
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from agents.parser_agent import ParserAgent
@@ -28,6 +35,11 @@ from agents.component_agent import ComponentAgent
 from agents.code_gen_agent import CodeGenAgent
 from memory.graphiti_client import GraphitiClient
 from memory.schemas import MigrationStatus
+from project_scaffolder import ProjectScaffolder
+from validators.code_validator import CodeValidator
+from validators.debugger import DebuggerAgent
+from validators.playwright_validator import PlaywrightVisualValidator
+from evals.langsmith_eval import LangSmithEvaluator
 
 # ── Logging ────────────────────────────────────────────────────────────────
 
@@ -54,6 +66,11 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# ── Session State (zip paths, screenshots) ─────────────────────────────────
+
+_session_zips: dict[str, Path] = {}       # session_id → zip file path
+_session_screenshots: dict[str, dict[str, str]] = {}  # session_id → {comp_name: path}
+
 # ── Request / Response Models ──────────────────────────────────────────────
 
 class MigrateRequest(BaseModel):
@@ -64,8 +81,8 @@ class MigrateRequest(BaseModel):
 
 class SSEEvent(BaseModel):
     """Structure of each SSE payload."""
-    event_type: str       # system | agent_start | agent_progress | agent_complete | handoff | component | code_gen | pipeline_complete | error
-    agent_name: str       # parser | component | codegen | orchestrator | system
+    event_type: str       # system | agent_start | agent_progress | agent_complete | handoff | component | code_gen | validation_result | debug_fix | fidelity_score | langsmith_eval | pipeline_complete | error
+    agent_name: str       # parser | component | codegen | validator | debugger | playwright | langsmith | orchestrator | system
     status: str           # idle | active | complete | error
     message: str
     timestamp: str
@@ -89,8 +106,8 @@ async def _migration_stream(
     html_content: str, md_content: str, session_id: str
 ) -> AsyncGenerator[str, None]:
     """
-    Generator that runs the 3-agent pipeline and yields SSE events
-    at each milestone, including handoff alerts.
+    Generator that runs the 07-stage pipeline and yields SSE events
+    at each milestone, including baton handoff alerts.
     """
 
     # ── System boot ────────────────────────────────────────────────────
@@ -118,7 +135,16 @@ async def _migration_stream(
     graphiti = GraphitiClient()
     parser_agent = ParserAgent()
     component_agent = ComponentAgent()
-    code_gen_agent = CodeGenAgent(graphiti=graphiti)
+    code_gen_agent = CodeGenAgent(
+        graphiti=graphiti,
+        enable_visual_validation=True,
+        output_dir="./output",
+    )
+    scaffolder = ProjectScaffolder(output_dir="./output")
+    code_validator = CodeValidator(output_dir="./output")
+    debugger_agent = DebuggerAgent()
+    playwright_validator = PlaywrightVisualValidator(output_dir="./output")
+    langsmith_evaluator = LangSmithEvaluator()
 
     yield _sse_format(SSEEvent(
         event_type="system",
@@ -139,7 +165,7 @@ async def _migration_stream(
         event_type="agent_start",
         agent_name="parser",
         status="active",
-        message="🔬 AGENT 1 — Structural Parser engaged. Scanning HTML DOM and MD context...",
+        message="🔬 STAGE 01 — Structural Identifier engaged. Scanning HTML DOM and MD context...",
         timestamp=_now(),
         session_id=session_id,
     ))
@@ -212,7 +238,7 @@ async def _migration_stream(
         event_type="agent_complete",
         agent_name="parser",
         status="complete",
-        message="✅ AGENT 1 — Structural Parser COMPLETE. ParsedStructure artifact ready.",
+        message="✅ STAGE 01 — Structural Identifier COMPLETE. ParsedStructure artifact ready.",
         timestamp=_now(),
         session_id=session_id,
         data={"elements": len(parsed.html_elements), "sections": len(parsed.md_sections)},
@@ -224,7 +250,7 @@ async def _migration_stream(
         event_type="handoff",
         agent_name="orchestrator",
         status="active",
-        message="🔄 HANDOFF — [Structural Parser] passing the baton to [Component ID Agent]. Transferring ParsedStructure artifact...",
+        message="🔄 Stage 01 complete, handing over the baton to Stage 02 — Component Identifier. Transferring ParsedStructure artifact...",
         timestamp=_now(),
         session_id=session_id,
         data={"from": "parser", "to": "component"},
@@ -239,7 +265,7 @@ async def _migration_stream(
         event_type="agent_start",
         agent_name="component",
         status="active",
-        message="🧩 AGENT 2 — Component ID Agent engaged. Analyzing component boundaries...",
+        message="🧩 STAGE 02 — Component Identifier engaged. Analyzing component boundaries...",
         timestamp=_now(),
         session_id=session_id,
     ))
@@ -314,7 +340,7 @@ async def _migration_stream(
         event_type="agent_complete",
         agent_name="component",
         status="complete",
-        message=f"✅ AGENT 2 — Component ID Agent COMPLETE. {len(component_map.components)} components registered, root={component_map.root_component_id}",
+        message=f"✅ STAGE 02 — Component Identifier COMPLETE. {len(component_map.components)} components registered, root={component_map.root_component_id}",
         timestamp=_now(),
         session_id=session_id,
         data={"component_count": len(component_map.components), "root": component_map.root_component_id},
@@ -326,7 +352,7 @@ async def _migration_stream(
         event_type="handoff",
         agent_name="orchestrator",
         status="active",
-        message="🔄 HANDOFF — [Component ID Agent] passing the baton to [Code Gen Agent]. Querying Graphiti subgraph...",
+        message="🔄 Stage 02 complete, handing over the baton to Stage 03 — Code Generator. Querying Graphiti subgraph...",
         timestamp=_now(),
         session_id=session_id,
         data={"from": "component", "to": "codegen"},
@@ -352,14 +378,17 @@ async def _migration_stream(
         event_type="agent_start",
         agent_name="codegen",
         status="active",
-        message="⚙️ AGENT 3 — Code Gen Agent engaged. Traversing Graphiti subgraph for code synthesis...",
+        message="⚙️ STAGE 03 — Code Generator engaged. Traversing Graphiti subgraph for code synthesis...",
         timestamp=_now(),
         session_id=session_id,
     ))
     await asyncio.sleep(0.5)
 
     try:
-        result = code_gen_agent.run(component_map.root_component_id)
+        result = await code_gen_agent.run(
+            component_map.root_component_id,
+            session_id=session_id,
+        )
     except Exception as exc:
         yield _sse_format(SSEEvent(
             event_type="error",
@@ -414,11 +443,389 @@ async def _migration_stream(
         event_type="agent_complete",
         agent_name="codegen",
         status="complete",
-        message=f"✅ AGENT 3 — Code Gen Agent COMPLETE. {len(result.files)} component files generated.",
+        message=f"✅ STAGE 03 — Code Generator COMPLETE. {len(result.files)} component files generated.",
         timestamp=_now(),
         session_id=session_id,
         data={"file_count": len(result.files)},
     ))
+    await asyncio.sleep(0.3)
+
+    # ── Handoff 3→4 ────────────────────────────────────────────────────
+    yield _sse_format(SSEEvent(
+        event_type="handoff",
+        agent_name="orchestrator",
+        status="active",
+        message="🔄 Stage 03 complete, handing over the baton to Stage 04 — Code Validator. Initiating type-check loop...",
+        timestamp=_now(),
+        session_id=session_id,
+        data={"from": "codegen", "to": "validator"},
+    ))
+    await asyncio.sleep(0.6)
+
+    # ══════════════════════════════════════════════════════════════════
+    # STAGE 04 & 05: Code Validator (3 Loops) + Debugger
+    # ══════════════════════════════════════════════════════════════════
+
+    debug_loop_count = 0
+    max_loops = 3
+    validation_passed = False
+
+    for loop_i in range(max_loops):
+        # ── Stage 04: Code Validator ───────────────────────────────────
+        yield _sse_format(SSEEvent(
+            event_type="agent_start",
+            agent_name="validator",
+            status="active",
+            message=f"🛡️ STAGE 04 — Code Validator engaged. TypeScript type-check loop {loop_i + 1}/{max_loops}...",
+            timestamp=_now(),
+            session_id=session_id,
+            data={"loop_iteration": loop_i + 1, "max_loops": max_loops},
+        ))
+        await asyncio.sleep(0.4)
+
+        try:
+            validation = await code_validator.validate(result, iteration=loop_i)
+        except Exception as exc:
+            yield _sse_format(SSEEvent(
+                event_type="error",
+                agent_name="validator",
+                status="error",
+                message=f"❌ Code Validator FAILURE: {exc}",
+                timestamp=_now(),
+                session_id=session_id,
+            ))
+            validation = None
+            break
+
+        # Emit validation result
+        yield _sse_format(SSEEvent(
+            event_type="validation_result",
+            agent_name="validator",
+            status="active" if not validation.passed else "complete",
+            message=(
+                f"✅ STAGE 04 — Code Validator PASSED. Zero type errors detected."
+                if validation.passed
+                else f"⚠️ STAGE 04 — Code Validator found {validation.error_count} errors (loop {loop_i + 1}/{max_loops})"
+            ),
+            timestamp=_now(),
+            session_id=session_id,
+            data={
+                "passed": validation.passed,
+                "error_count": validation.error_count,
+                "loop_iteration": loop_i + 1,
+                "max_loops": max_loops,
+                "errors": [e.model_dump() for e in validation.errors[:5]],
+            },
+        ))
+        await asyncio.sleep(0.3)
+
+        if validation.passed:
+            validation_passed = True
+            debug_loop_count = loop_i
+            break
+
+        debug_loop_count = loop_i + 1
+
+        # If not last loop, hand off to debugger
+        if loop_i < max_loops - 1:
+            # ── Handoff 4→5 ────────────────────────────────────────────
+            yield _sse_format(SSEEvent(
+                event_type="handoff",
+                agent_name="orchestrator",
+                status="active",
+                message=f"🔄 Stage 04 validation failed, handing over the baton to Stage 05 — Debugger. Repair attempt {loop_i + 1}/{max_loops}...",
+                timestamp=_now(),
+                session_id=session_id,
+                data={"from": "validator", "to": "debugger", "attempt": loop_i + 1},
+            ))
+            await asyncio.sleep(0.5)
+
+            # ── Stage 05: Debugger ─────────────────────────────────────
+            yield _sse_format(SSEEvent(
+                event_type="agent_start",
+                agent_name="debugger",
+                status="active",
+                message=f"🐛 STAGE 05 — Debugger Agent engaged. Analyzing {validation.error_count} errors for repair...",
+                timestamp=_now(),
+                session_id=session_id,
+                data={"error_count": validation.error_count, "attempt": loop_i + 1},
+            ))
+            await asyncio.sleep(0.4)
+
+            try:
+                result = await debugger_agent.repair(result, validation)
+            except Exception as exc:
+                yield _sse_format(SSEEvent(
+                    event_type="error",
+                    agent_name="debugger",
+                    status="error",
+                    message=f"❌ Debugger Agent FAILURE: {exc}",
+                    timestamp=_now(),
+                    session_id=session_id,
+                ))
+                break
+
+            yield _sse_format(SSEEvent(
+                event_type="debug_fix",
+                agent_name="debugger",
+                status="complete",
+                message=f"🔧 STAGE 05 — Debugger applied fixes. Routing back to Code Validator for re-check...",
+                timestamp=_now(),
+                session_id=session_id,
+                data={"attempt": loop_i + 1, "files_patched": len(result.files)},
+            ))
+            await asyncio.sleep(0.4)
+
+            # ── Handoff 5→4 (loop back) ────────────────────────────────
+            yield _sse_format(SSEEvent(
+                event_type="handoff",
+                agent_name="orchestrator",
+                status="active",
+                message=f"🔄 Stage 05 complete, handing over the baton back to Stage 04 — Re-validating (attempt {loop_i + 2}/{max_loops})...",
+                timestamp=_now(),
+                session_id=session_id,
+                data={"from": "debugger", "to": "validator", "next_attempt": loop_i + 2},
+            ))
+            await asyncio.sleep(0.4)
+
+    # Final validator status
+    yield _sse_format(SSEEvent(
+        event_type="agent_complete",
+        agent_name="validator",
+        status="complete" if validation_passed else "error",
+        message=(
+            f"✅ STAGE 04/05 — Validation PASSED after {debug_loop_count} debug loop(s)."
+            if validation_passed
+            else f"⚠️ STAGE 04/05 — Validation incomplete after {max_loops} attempts. Continuing pipeline..."
+        ),
+        timestamp=_now(),
+        session_id=session_id,
+        data={"validation_passed": validation_passed, "debug_loops": debug_loop_count},
+    ))
+    await asyncio.sleep(0.3)
+
+    # ── Handoff 4/5→6 ─────────────────────────────────────────────────
+    yield _sse_format(SSEEvent(
+        event_type="handoff",
+        agent_name="orchestrator",
+        status="active",
+        message="🔄 Stage 04/05 complete, handing over the baton to Stage 06 — Visual Validator (Playwright). Spinning up headless browser...",
+        timestamp=_now(),
+        session_id=session_id,
+        data={"from": "validator", "to": "playwright"},
+    ))
+    await asyncio.sleep(0.6)
+
+    # ══════════════════════════════════════════════════════════════════
+    # STAGE 06: Visual Validator (Playwright)
+    # ══════════════════════════════════════════════════════════════════
+
+    yield _sse_format(SSEEvent(
+        event_type="agent_start",
+        agent_name="playwright",
+        status="active",
+        message="🎭 STAGE 06 — Playwright Visual Validator engaged. Rendering original HTML and generated React for comparison...",
+        timestamp=_now(),
+        session_id=session_id,
+    ))
+    await asyncio.sleep(0.4)
+
+    pw_score = None
+    try:
+        pw_score = await playwright_validator.validate(
+            result, original_html=html_content, session_id=session_id,
+        )
+    except Exception as exc:
+        yield _sse_format(SSEEvent(
+            event_type="error",
+            agent_name="playwright",
+            status="error",
+            message=f"⚠️ Playwright validation failed (non-fatal): {exc}",
+            timestamp=_now(),
+            session_id=session_id,
+        ))
+
+    if pw_score:
+        yield _sse_format(SSEEvent(
+            event_type="fidelity_score",
+            agent_name="playwright",
+            status="complete",
+            message=f"📊 STAGE 06 — Fidelity Score: {pw_score.score}/100 — {pw_score.details}",
+            timestamp=_now(),
+            session_id=session_id,
+            data={
+                "score": pw_score.score,
+                "breakdown": pw_score.breakdown,
+                "details": pw_score.details,
+                "original_screenshot": pw_score.original_screenshot,
+                "generated_screenshot": pw_score.generated_screenshot,
+            },
+        ))
+    else:
+        yield _sse_format(SSEEvent(
+            event_type="fidelity_score",
+            agent_name="playwright",
+            status="complete",
+            message="📊 STAGE 06 — Fidelity Score: N/A (Playwright unavailable)",
+            timestamp=_now(),
+            session_id=session_id,
+            data={"score": 0, "breakdown": {}, "details": "Playwright unavailable"},
+        ))
+    await asyncio.sleep(0.3)
+
+    yield _sse_format(SSEEvent(
+        event_type="agent_complete",
+        agent_name="playwright",
+        status="complete",
+        message=f"✅ STAGE 06 — Playwright Visual Validator COMPLETE. Score: {pw_score.score if pw_score else 'N/A'}/100",
+        timestamp=_now(),
+        session_id=session_id,
+    ))
+    await asyncio.sleep(0.3)
+
+    # ── Handoff 6→7 ────────────────────────────────────────────────────
+    yield _sse_format(SSEEvent(
+        event_type="handoff",
+        agent_name="orchestrator",
+        status="active",
+        message="🔄 Stage 06 complete, handing over the baton to Stage 07 — LLM Eval (LangSmith). Running automated quality assessment...",
+        timestamp=_now(),
+        session_id=session_id,
+        data={"from": "playwright", "to": "langsmith"},
+    ))
+    await asyncio.sleep(0.6)
+
+    # ══════════════════════════════════════════════════════════════════
+    # STAGE 07: LLM Eval (LangSmith)
+    # ══════════════════════════════════════════════════════════════════
+
+    yield _sse_format(SSEEvent(
+        event_type="agent_start",
+        agent_name="langsmith",
+        status="active",
+        message="🧪 STAGE 07 — LLM Eval (LangSmith) engaged. Running LLM-as-a-judge evaluation...",
+        timestamp=_now(),
+        session_id=session_id,
+    ))
+    await asyncio.sleep(0.4)
+
+    eval_result = None
+    try:
+        eval_result = await langsmith_evaluator.evaluate(
+            result,
+            original_html=html_content,
+            original_md=md_content,
+            fidelity_score=pw_score.score if pw_score else 0,
+        )
+    except Exception as exc:
+        yield _sse_format(SSEEvent(
+            event_type="error",
+            agent_name="langsmith",
+            status="error",
+            message=f"⚠️ LangSmith evaluation failed (non-fatal): {exc}",
+            timestamp=_now(),
+            session_id=session_id,
+        ))
+
+    if eval_result and eval_result.overall > 0:
+        yield _sse_format(SSEEvent(
+            event_type="langsmith_eval",
+            agent_name="langsmith",
+            status="complete",
+            message=f"📋 STAGE 07 — LLM Eval Complete. Overall: {eval_result.overall:.0f}/100 — {eval_result.summary[:120]}",
+            timestamp=_now(),
+            session_id=session_id,
+            data={
+                "semantic_fidelity": eval_result.semantic_fidelity,
+                "code_cleanliness": eval_result.code_cleanliness,
+                "requirement_alignment": eval_result.requirement_alignment,
+                "overall": eval_result.overall,
+                "summary": eval_result.summary,
+                "run_url": eval_result.run_url,
+            },
+        ))
+    else:
+        yield _sse_format(SSEEvent(
+            event_type="langsmith_eval",
+            agent_name="langsmith",
+            status="complete",
+            message="📋 STAGE 07 — LLM Eval skipped (no API key configured).",
+            timestamp=_now(),
+            session_id=session_id,
+            data={"overall": 0, "summary": "Evaluation skipped."},
+        ))
+    await asyncio.sleep(0.3)
+
+    yield _sse_format(SSEEvent(
+        event_type="agent_complete",
+        agent_name="langsmith",
+        status="complete",
+        message="✅ STAGE 07 — LLM Eval (LangSmith) COMPLETE.",
+        timestamp=_now(),
+        session_id=session_id,
+    ))
+    await asyncio.sleep(0.3)
+
+    # ══════════════════════════════════════════════════════════════════
+    # POST-PIPELINE: Visual Screenshots + Project Scaffolding (.zip)
+    # ══════════════════════════════════════════════════════════════════
+
+    if result.screenshots:
+        _session_screenshots[session_id] = result.screenshots
+        for comp_name, screenshot_path in result.screenshots.items():
+            yield _sse_format(SSEEvent(
+                event_type="visual_validation",
+                agent_name="orchestrator",
+                status="active",
+                message=f"  📸 Screenshot captured: {comp_name}",
+                timestamp=_now(),
+                session_id=session_id,
+                data={
+                    "component_name": comp_name,
+                    "screenshot_url": f"/api/screenshots/{session_id}/{comp_name}",
+                },
+            ))
+            await asyncio.sleep(0.1)
+
+    yield _sse_format(SSEEvent(
+        event_type="agent_progress",
+        agent_name="orchestrator",
+        status="active",
+        message="📦 SCAFFOLDER — Packaging project as downloadable .zip...",
+        timestamp=_now(),
+        session_id=session_id,
+    ))
+    await asyncio.sleep(0.3)
+
+    try:
+        zip_path = await asyncio.to_thread(
+            scaffolder.scaffold, result, session_id
+        )
+        _session_zips[session_id] = zip_path
+
+        zip_size_kb = zip_path.stat().st_size / 1024
+        yield _sse_format(SSEEvent(
+            event_type="zip_ready",
+            agent_name="orchestrator",
+            status="complete",
+            message=f"✅ Project zip ready: {zip_path.name} ({zip_size_kb:.1f} KB)",
+            timestamp=_now(),
+            session_id=session_id,
+            data={
+                "download_url": f"/api/download/{session_id}",
+                "file_name": zip_path.name,
+                "size_bytes": zip_path.stat().st_size,
+            },
+        ))
+    except Exception as exc:
+        yield _sse_format(SSEEvent(
+            event_type="error",
+            agent_name="orchestrator",
+            status="error",
+            message=f"⚠️ Zip packaging failed: {exc}",
+            timestamp=_now(),
+            session_id=session_id,
+        ))
     await asyncio.sleep(0.3)
 
     # ── Pipeline Complete ──────────────────────────────────────────────
@@ -426,7 +833,7 @@ async def _migration_stream(
         event_type="pipeline_complete",
         agent_name="orchestrator",
         status="complete",
-        message=f"🎯 MISSION COMPLETE — {len(result.files)} React + Tailwind components generated from {len(parsed.html_elements)} HTML elements. All systems nominal.",
+        message=f"🎯 MISSION COMPLETE — 07-Stage Pipeline finished. {len(result.files)} React + Tailwind components from {len(parsed.html_elements)} HTML elements. Fidelity: {pw_score.score if pw_score else 'N/A'}/100. All systems nominal.",
         timestamp=_now(),
         session_id=session_id,
         data={
@@ -434,6 +841,15 @@ async def _migration_stream(
             "total_files": len(result.files),
             "total_edges": len(component_map.edges),
             "root": component_map.root_component_id,
+            "download_url": f"/api/download/{session_id}",
+            "screenshot_count": len(result.screenshots),
+            "debug_loops": debug_loop_count,
+            "validation_passed": validation_passed,
+            "fidelity_score": pw_score.score if pw_score else 0,
+            "fidelity_breakdown": pw_score.breakdown if pw_score else {},
+            "langsmith_overall": eval_result.overall if eval_result else 0,
+            "langsmith_summary": eval_result.summary if eval_result else "",
+            "langsmith_eval": eval_result.model_dump() if eval_result else {},
         },
     ))
 
@@ -465,7 +881,8 @@ async def health():
         "status": "operational",
         "service": "React Dev Agent — Mission Control",
         "timestamp": _now(),
-        "agents": ["parser", "component", "codegen"],
+        "agents": ["parser", "component", "codegen", "validator", "debugger", "playwright", "langsmith"],
+        "pipeline_stages": 7,
     }
 
 
@@ -478,3 +895,30 @@ async def examples():
         "html": html_path.read_text() if html_path.exists() else "",
         "md": md_path.read_text() if md_path.exists() else "",
     }
+
+
+@app.get("/api/download/{session_id}")
+async def download_project(session_id: str):
+    """Download the generated project as a .zip file."""
+    zip_path = _session_zips.get(session_id)
+    if not zip_path or not zip_path.exists():
+        raise HTTPException(status_code=404, detail="No zip found for this session.")
+    return FileResponse(
+        path=str(zip_path),
+        media_type="application/zip",
+        filename=zip_path.name,
+    )
+
+
+@app.get("/api/screenshots/{session_id}/{component}")
+async def get_screenshot(session_id: str, component: str):
+    """Serve a Playwright-captured component screenshot."""
+    screenshots = _session_screenshots.get(session_id, {})
+    screenshot_path = screenshots.get(component)
+    if not screenshot_path or not Path(screenshot_path).exists():
+        raise HTTPException(status_code=404, detail="Screenshot not found.")
+    return FileResponse(
+        path=screenshot_path,
+        media_type="image/png",
+        filename=f"{component}.png",
+    )

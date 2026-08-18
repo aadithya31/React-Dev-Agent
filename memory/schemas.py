@@ -219,9 +219,104 @@ class GeneratedFile(BaseModel):
     file_path: str
     content: str
     component_id: str
+    screenshot_path: Optional[str] = Field(
+        default=None, description="Path to Playwright-captured screenshot of this component."
+    )
 
 
 class CodeGenResult(BaseModel):
     """Output from Agent 3 (Code Generation Agent)."""
     files: list[GeneratedFile] = Field(default_factory=list)
     index_file: Optional[str] = Field(default=None)
+    screenshots: dict[str, str] = Field(
+        default_factory=dict,
+        description="Map of component_name → screenshot file path.",
+    )
+
+
+# ── 07-Stage Pipeline Models ──────────────────────────────────────────────
+
+class PipelineStage(str, Enum):
+    """Identifies each stage in the 07-stage execution pipeline."""
+    STAGE_01_STRUCTURAL_IDENTIFIER = "stage_01_structural_identifier"
+    STAGE_02_COMPONENT_IDENTIFIER = "stage_02_component_identifier"
+    STAGE_03_CODE_GENERATOR = "stage_03_code_generator"
+    STAGE_04_CODE_VALIDATOR = "stage_04_code_validator"
+    STAGE_05_DEBUGGER = "stage_05_debugger"
+    STAGE_06_VISUAL_VALIDATOR = "stage_06_visual_validator"
+    STAGE_07_LLM_EVAL = "stage_07_llm_eval"
+
+
+class StageStatus(str, Enum):
+    """Real-time status of a pipeline stage."""
+    QUEUED = "QUEUED"
+    RUNNING = "RUNNING"
+    SUCCESS = "SUCCESS"
+    RETRYING = "RETRYING"
+    FAILED = "FAILED"
+
+
+class ValidationError(BaseModel):
+    """A single validation error from Stage 04."""
+    file: str = Field(..., description="File where the error occurred.")
+    line: int = Field(default=0, description="Line number (0 if unknown).")
+    column: int = Field(default=0, description="Column number (0 if unknown).")
+    message: str = Field(..., description="Error message from tsc or linter.")
+    code: str = Field(default="", description="Error code (e.g. TS2345).")
+
+
+class ValidationResult(BaseModel):
+    """Output from Stage 04 — Code Validator."""
+    passed: bool = Field(default=False, description="Whether all checks passed.")
+    errors: list[ValidationError] = Field(default_factory=list)
+    loop_iteration: int = Field(default=0, description="Current loop iteration (0-based).")
+    max_iterations: int = Field(default=3, description="Maximum allowed iterations.")
+    error_count: int = Field(default=0, description="Total number of errors found.")
+
+
+class PlaywrightScore(BaseModel):
+    """Output from Stage 06 — Visual Validator (Playwright)."""
+    score: int = Field(default=0, ge=0, le=100, description="Fidelity score 0-100.")
+    original_screenshot: Optional[str] = Field(
+        default=None, description="Path to original HTML screenshot."
+    )
+    generated_screenshot: Optional[str] = Field(
+        default=None, description="Path to generated React screenshot."
+    )
+    breakdown: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Score breakdown (dom_similarity, tag_coverage, depth_match, etc.).",
+    )
+    details: str = Field(default="", description="Human-readable comparison summary.")
+
+
+class LangSmithEvalResult(BaseModel):
+    """Output from Stage 07 — LLM Eval (LangSmith)."""
+    semantic_fidelity: float = Field(default=0.0, ge=0.0, le=100.0)
+    code_cleanliness: float = Field(default=0.0, ge=0.0, le=100.0)
+    requirement_alignment: float = Field(default=0.0, ge=0.0, le=100.0)
+    overall: float = Field(default=0.0, ge=0.0, le=100.0)
+    summary: str = Field(default="", description="LLM judge summary narrative.")
+    traces: list[dict[str, Any]] = Field(
+        default_factory=list, description="LangSmith trace references."
+    )
+    feedback_tokens: dict[str, Any] = Field(
+        default_factory=dict, description="Raw feedback tokens from evaluation."
+    )
+    run_url: Optional[str] = Field(
+        default=None, description="URL to the LangSmith run dashboard."
+    )
+
+
+class PipelineState(BaseModel):
+    """Tracks the full state of a 07-stage pipeline execution."""
+    session_id: str = Field(default="")
+    stages: dict[str, StageStatus] = Field(
+        default_factory=lambda: {
+            stage.value: StageStatus.QUEUED for stage in PipelineStage
+        },
+    )
+    debug_attempt_count: int = Field(default=0, description="Number of Stage 04/05 loop iterations.")
+    playwright_score: Optional[PlaywrightScore] = Field(default=None)
+    langsmith_eval: Optional[LangSmithEvalResult] = Field(default=None)
+    current_stage: Optional[str] = Field(default=None)

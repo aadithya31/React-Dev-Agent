@@ -5,6 +5,8 @@ import { HUDFeed } from './components/HUDFeed';
 import { TerminalLog } from './components/TerminalLog';
 import { OutputDrawer } from './components/OutputDrawer';
 import { InputModal } from './components/InputModal';
+import { FidelityGauge } from './components/FidelityGauge';
+import { LangSmithReport } from './components/LangSmithReport';
 import { useMigrationStream } from './hooks/useMigrationStream';
 
 const Dashboard: React.FC = () => {
@@ -16,6 +18,10 @@ const Dashboard: React.FC = () => {
     pipelineStatus,
     isStreaming,
     eventCount,
+    zipDownloadUrl,
+    debugLoopCount,
+    playwrightScore,
+    langsmithEval,
     startMigration,
     stopStream,
   } = useMigrationStream();
@@ -59,18 +65,28 @@ const Dashboard: React.FC = () => {
 
       {/* Main Content: 3-column layout */}
       <div className="flex-1 flex overflow-hidden relative z-10">
-        {/* Left Panel: Agent Telemetry */}
-        <aside className="w-72 shrink-0 p-4 overflow-y-auto">
-          <AgentRadar agents={agents} />
+        {/* Left Panel: 07-Stage Telemetry */}
+        <aside className="w-64 shrink-0 p-3 overflow-y-auto">
+          <AgentRadar
+            agents={agents}
+            debugLoopCount={debugLoopCount}
+            playwrightScore={playwrightScore?.score ?? null}
+          />
         </aside>
 
-        {/* Center: HUD Feed */}
-        <main className="flex-1 p-4 pl-0 overflow-hidden flex flex-col">
+        {/* Center: HUD Feed + Fidelity Gauge */}
+        <main className="flex-1 p-3 pl-0 overflow-hidden flex flex-col gap-3">
           <HUDFeed logs={logs} />
+          {/* Fidelity gauge appears after Stage 06 */}
+          {playwrightScore && (
+            <div className="shrink-0">
+              <FidelityGauge score={playwrightScore} />
+            </div>
+          )}
         </main>
 
         {/* Right Panel: Terminal Log */}
-        <aside className="w-[420px] shrink-0 p-4 pl-0 overflow-hidden flex flex-col">
+        <aside className="w-[400px] shrink-0 p-3 pl-0 overflow-hidden flex flex-col">
           <TerminalLog logs={logs} />
         </aside>
       </div>
@@ -80,6 +96,7 @@ const Dashboard: React.FC = () => {
         <OutputDrawer
           files={generatedFiles}
           isComplete={pipelineStatus === 'complete'}
+          zipDownloadUrl={zipDownloadUrl}
         />
       </div>
 
@@ -88,6 +105,12 @@ const Dashboard: React.FC = () => {
         isOpen={showInput}
         onSubmit={handleSubmit}
         onClose={() => setShowInput(false)}
+      />
+
+      {/* LangSmith Report Modal — appears on pipeline complete */}
+      <LangSmithReport
+        evalResult={langsmithEval}
+        isVisible={pipelineStatus === 'complete'}
       />
     </div>
   );

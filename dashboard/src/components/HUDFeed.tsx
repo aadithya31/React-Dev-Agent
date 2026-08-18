@@ -1,5 +1,5 @@
 import React, { useRef, useEffect } from 'react';
-import { ArrowRightLeft, Zap, Box, FileCode2, AlertCircle, Rocket, CheckCircle2 } from 'lucide-react';
+import { ArrowRightLeft, Zap, Box, FileCode2, AlertCircle, Rocket, CheckCircle2, ShieldCheck, Bug, MonitorPlay, FlaskConical } from 'lucide-react';
 import type { SSEEvent } from '../types';
 
 interface HUDFeedProps {
@@ -14,6 +14,10 @@ const EVENT_STYLES: Record<string, { icon: React.ReactNode; accentColor: string;
   handoff:          { icon: <ArrowRightLeft className="w-3.5 h-3.5" />,   accentColor: 'text-amber-400',   bgColor: 'bg-amber-500/10' },
   component:        { icon: <Box className="w-3.5 h-3.5" />,             accentColor: 'text-emerald-400', bgColor: 'bg-emerald-500/5' },
   code_gen:         { icon: <FileCode2 className="w-3.5 h-3.5" />,       accentColor: 'text-violet-400',  bgColor: 'bg-violet-500/10' },
+  validation_result:{ icon: <ShieldCheck className="w-3.5 h-3.5" />,     accentColor: 'text-rose-400',    bgColor: 'bg-rose-500/10' },
+  debug_fix:        { icon: <Bug className="w-3.5 h-3.5" />,             accentColor: 'text-orange-400',  bgColor: 'bg-orange-500/10' },
+  fidelity_score:   { icon: <MonitorPlay className="w-3.5 h-3.5" />,     accentColor: 'text-sky-400',     bgColor: 'bg-sky-500/10' },
+  langsmith_eval:   { icon: <FlaskConical className="w-3.5 h-3.5" />,    accentColor: 'text-fuchsia-400', bgColor: 'bg-fuchsia-500/10' },
   pipeline_complete:{ icon: <CheckCircle2 className="w-3.5 h-3.5" />,    accentColor: 'text-emerald-400', bgColor: 'bg-emerald-500/15' },
   error:            { icon: <AlertCircle className="w-3.5 h-3.5" />,     accentColor: 'text-red-400',     bgColor: 'bg-red-500/10' },
 };
@@ -64,15 +68,20 @@ export const HUDFeed: React.FC<HUDFeedProps> = ({ logs }) => {
             const isPipelineComplete = log.event_type === 'pipeline_complete';
             const isStart = log.event_type === 'agent_start';
             const isComplete = log.event_type === 'agent_complete';
+            const isFidelity = log.event_type === 'fidelity_score';
+            const isEval = log.event_type === 'langsmith_eval';
+            const isDebugFix = log.event_type === 'debug_fix';
 
             return (
               <div
                 key={idx}
                 className={`animate-fade-in-up rounded-lg px-3 py-2 transition-all ${style.bgColor} ${
-                  isHandoff ? 'border border-amber-500/20 my-2' : ''
+                  isHandoff ? 'border border-amber-500/20 my-2 neon-pulse-border' : ''
                 } ${isPipelineComplete ? 'border border-emerald-500/30 my-2' : ''} ${
                   isStart || isComplete ? 'border border-slate-700/30' : ''
-                }`}
+                } ${isFidelity ? 'border border-sky-500/30 my-1' : ''} ${
+                  isEval ? 'border border-fuchsia-500/30 my-1' : ''
+                } ${isDebugFix ? 'border border-orange-500/20' : ''}`}
                 style={{ animationDelay: `${Math.min(idx * 20, 200)}ms` }}
               >
                 <div className="flex items-start gap-2.5">
