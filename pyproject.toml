@@ -9,6 +9,7 @@ dependencies = [
     "uvicorn>=0.32.0",
     "playwright>=1.48.0",
     "python-dotenv>=1.0.0",
+    "langchain-nvidia-ai-endpoints>=0.3",  # Kimi K3 via ChatNVIDIA (build.nvidia.com)
 ]
 
 [project.optional-dependencies]

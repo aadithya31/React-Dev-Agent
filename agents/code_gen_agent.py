@@ -24,18 +24,12 @@ from memory.schemas import (
     Prop,
     StateVariable,
     UIComponentNode,
+    TypeScriptType,
 )
 
 logger = logging.getLogger(__name__)
 
-# Try to import the visual validator; gracefully degrade
-try:
-    from visual_validator import VisualValidator
 
-    VISUAL_VALIDATOR_AVAILABLE = True
-except ImportError:
-    VISUAL_VALIDATOR_AVAILABLE = False
-    logger.info("Visual validator not available — skipping visual grounding.")
 
 
 class CodeGenAgent:
@@ -59,7 +53,7 @@ class CodeGenAgent:
     ) -> None:
         self.name = "CodeGenAgent"
         self.graphiti = graphiti
-        self.enable_visual_validation = enable_visual_validation and VISUAL_VALIDATOR_AVAILABLE
+        self.enable_visual_validation = enable_visual_validation
         self.output_dir = output_dir
 
     async def run(
@@ -111,37 +105,6 @@ class CodeGenAgent:
         logger.info("[%s] Generated %d component files.", self.name, len(files))
 
         result = CodeGenResult(files=files, index_file=index_content)
-
-        # ── Visual validation via Playwright ──────────────────────────
-        if self.enable_visual_validation:
-            logger.info("[%s] Running Playwright visual validation...", self.name)
-            try:
-                validator = VisualValidator(output_dir=self.output_dir)
-                screenshots = await validator.validate(
-                    result,
-                    session_id=session_id,
-                    on_screenshot=on_screenshot,
-                )
-                result.screenshots = screenshots
-
-                # Attach screenshot paths to individual files
-                for gen_file in result.files:
-                    comp_name = gen_file.file_name.replace(".tsx", "")
-                    if comp_name in screenshots:
-                        gen_file.screenshot_path = screenshots[comp_name]
-
-                logger.info(
-                    "[%s] Visual validation complete: %d/%d screenshots captured.",
-                    self.name,
-                    len(screenshots),
-                    len(files),
-                )
-            except Exception as exc:
-                logger.warning(
-                    "[%s] Visual validation failed (non-fatal): %s", self.name, exc
-                )
-        else:
-            logger.info("[%s] Visual validation skipped (disabled or unavailable).", self.name)
 
         return result
 
@@ -241,13 +204,19 @@ class CodeGenAgent:
         return "\n".join(lines)
 
     def _gen_props_destructure(self, node: UIComponentNode) -> str:
-        """Generate destructured props argument."""
+        """Generate destructured props argument with safe fallback defaults."""
         parts: list[str] = []
         for prop in node.props:
-            if prop.default_value and not prop.required:
+            if prop.default_value:
                 parts.append(f"{prop.name} = {prop.default_value}")
+            elif prop.ts_type == TypeScriptType.STRING:
+                parts.append(f"{prop.name} = '{prop.name}'")
+            elif prop.ts_type == TypeScriptType.BOOLEAN:
+                parts.append(f"{prop.name} = false")
+            elif prop.ts_type == TypeScriptType.NUMBER:
+                parts.append(f"{prop.name} = 0")
             else:
-                parts.append(prop.name)
+                parts.append(f"{prop.name}")
         return "{ " + ", ".join(parts) + " }"
 
     def _gen_state_hook(self, sv: StateVariable) -> str:
@@ -301,6 +270,14 @@ class CodeGenAgent:
             has_children_prop = any(p.name == "children" for p in node.props)
             if has_children_prop:
                 lines.append(f"{indent}  {{children}}")
+            else:
+                lines.append(f"{indent}  <h2 className=\"text-xl font-bold mb-2 text-slate-100\">{node.name}</h2>")
+                if node.md_context:
+                    desc = node.md_context.split("\n")[0].replace("#", "").strip()
+                    if desc:
+                        lines.append(f"{indent}  <p className=\"text-sm text-slate-400\">{desc}</p>")
+                else:
+                    lines.append(f"{indent}  <p className=\"text-sm text-slate-400\">{node.semantic_purpose.value.capitalize()} component</p>")
 
         lines.append(f"{indent}</{tag}>")
         return "\n".join(lines)
@@ -320,15 +297,27 @@ class CodeGenAgent:
         return " " + " ".join(parts)
 
     def _generate_index(self, files: list[GeneratedFile]) -> str:
-        """Generate barrel export index.ts."""
+        """Generate barrel export index.ts (deduplicated)."""
+        import re
         lines: list[str] = [
             "// Auto-generated barrel exports",
             "// Do not edit manually",
             "",
         ]
+        seen: set[str] = set()
         for f in files:
             comp_name = f.file_name.replace(".tsx", "")
-            lines.append(f"export {{ {comp_name} }} from './{comp_name}';")
+            # Defensive check for valid JS identifier syntax
+            clean_name = re.sub(r"(\d+)\.(\d+)", r"\1_\2", comp_name)
+            clean_name = re.sub(r"[^a-zA-Z0-9_$]", "", clean_name)
+            if clean_name and clean_name[0].isdigit():
+                clean_name = f"Comp{clean_name}"
+            if not clean_name:
+                clean_name = comp_name
+
+            if comp_name not in seen:
+                seen.add(comp_name)
+                lines.append(f"export {{ {clean_name} }} from './{comp_name}';")
         return "\n".join(lines) + "\n"
 
     # ── Utilities ──────────────────────────────────────────────────────

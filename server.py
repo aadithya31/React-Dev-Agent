@@ -519,7 +519,63 @@ async def _migration_stream(
         ))
         await asyncio.sleep(0.3)
 
-        if validation.passed:
+        # ── Stage 06: Visual Validator (Playwright) INSIDE LOOP ────────
+        yield _sse_format(SSEEvent(
+            event_type="agent_start",
+            agent_name="playwright",
+            status="active",
+            message=f"🎭 STAGE 06 — Visual Validator engaged in loop {loop_i + 1}. Rendering full screen for comparison...",
+            timestamp=_now(),
+            session_id=session_id,
+        ))
+        await asyncio.sleep(0.4)
+
+        pw_score = None
+        try:
+            pw_score = await playwright_validator.validate(
+                result, original_html=html_content, session_id=session_id,
+            )
+        except Exception as exc:
+            yield _sse_format(SSEEvent(
+                event_type="error",
+                agent_name="playwright",
+                status="error",
+                message=f"⚠️ Playwright validation failed (non-fatal): {exc}",
+                timestamp=_now(),
+                session_id=session_id,
+            ))
+
+        if pw_score:
+            yield _sse_format(SSEEvent(
+                event_type="fidelity_score",
+                agent_name="playwright",
+                status="complete",
+                message=f"📊 STAGE 06 — Fidelity Score: {pw_score.score}/100 — {pw_score.details}",
+                timestamp=_now(),
+                session_id=session_id,
+                data={
+                    "score": pw_score.score,
+                    "breakdown": pw_score.breakdown,
+                    "details": pw_score.details,
+                    "original_screenshot": pw_score.original_screenshot,
+                    "generated_screenshot": pw_score.generated_screenshot,
+                },
+            ))
+        else:
+            yield _sse_format(SSEEvent(
+                event_type="fidelity_score",
+                agent_name="playwright",
+                status="complete",
+                message="📊 STAGE 06 — Fidelity Score: N/A (Playwright unavailable)",
+                timestamp=_now(),
+                session_id=session_id,
+                data={"score": 0, "breakdown": {}, "details": "Playwright unavailable"},
+            ))
+        await asyncio.sleep(0.3)
+
+        # Evaluate if we should break the loop
+        visual_passed = pw_score.score >= 95 if pw_score else True
+        if validation.passed and visual_passed:
             validation_passed = True
             debug_loop_count = loop_i
             break
@@ -528,12 +584,12 @@ async def _migration_stream(
 
         # If not last loop, hand off to debugger
         if loop_i < max_loops - 1:
-            # ── Handoff 4→5 ────────────────────────────────────────────
+            # ── Handoff 4/6→5 ────────────────────────────────────────────
             yield _sse_format(SSEEvent(
                 event_type="handoff",
                 agent_name="orchestrator",
                 status="active",
-                message=f"🔄 Stage 04 validation failed, handing over the baton to Stage 05 — Debugger. Repair attempt {loop_i + 1}/{max_loops}...",
+                message=f"🔄 Code or Visual issues found, handing over the baton to Stage 05 — Debugger. Repair attempt {loop_i + 1}/{max_loops}...",
                 timestamp=_now(),
                 session_id=session_id,
                 data={"from": "validator", "to": "debugger", "attempt": loop_i + 1},
@@ -545,15 +601,20 @@ async def _migration_stream(
                 event_type="agent_start",
                 agent_name="debugger",
                 status="active",
-                message=f"🐛 STAGE 05 — Debugger Agent engaged. Analyzing {validation.error_count} errors for repair...",
+                message=f"🐛 STAGE 05 — Debugger Agent engaged. Analyzing errors and visual fidelity for repair...",
                 timestamp=_now(),
                 session_id=session_id,
-                data={"error_count": validation.error_count, "attempt": loop_i + 1},
+                data={"error_count": validation.error_count, "visual_score": pw_score.score if pw_score else 100, "attempt": loop_i + 1},
             ))
             await asyncio.sleep(0.4)
 
             try:
-                result = await debugger_agent.repair(result, validation)
+                result = await debugger_agent.repair(
+                    result, 
+                    validation, 
+                    pw_score=pw_score, 
+                    original_html=html_content
+                )
             except Exception as exc:
                 yield _sse_format(SSEEvent(
                     event_type="error",
@@ -594,92 +655,13 @@ async def _migration_stream(
         agent_name="validator",
         status="complete" if validation_passed else "error",
         message=(
-            f"✅ STAGE 04/05 — Validation PASSED after {debug_loop_count} debug loop(s)."
+            f"✅ STAGE 04/05/06 — Validation PASSED after {debug_loop_count} debug loop(s)."
             if validation_passed
-            else f"⚠️ STAGE 04/05 — Validation incomplete after {max_loops} attempts. Continuing pipeline..."
+            else f"⚠️ STAGE 04/05/06 — Validation incomplete after {max_loops} attempts. Continuing pipeline..."
         ),
         timestamp=_now(),
         session_id=session_id,
         data={"validation_passed": validation_passed, "debug_loops": debug_loop_count},
-    ))
-    await asyncio.sleep(0.3)
-
-    # ── Handoff 4/5→6 ─────────────────────────────────────────────────
-    yield _sse_format(SSEEvent(
-        event_type="handoff",
-        agent_name="orchestrator",
-        status="active",
-        message="🔄 Stage 04/05 complete, handing over the baton to Stage 06 — Visual Validator (Playwright). Spinning up headless browser...",
-        timestamp=_now(),
-        session_id=session_id,
-        data={"from": "validator", "to": "playwright"},
-    ))
-    await asyncio.sleep(0.6)
-
-    # ══════════════════════════════════════════════════════════════════
-    # STAGE 06: Visual Validator (Playwright)
-    # ══════════════════════════════════════════════════════════════════
-
-    yield _sse_format(SSEEvent(
-        event_type="agent_start",
-        agent_name="playwright",
-        status="active",
-        message="🎭 STAGE 06 — Playwright Visual Validator engaged. Rendering original HTML and generated React for comparison...",
-        timestamp=_now(),
-        session_id=session_id,
-    ))
-    await asyncio.sleep(0.4)
-
-    pw_score = None
-    try:
-        pw_score = await playwright_validator.validate(
-            result, original_html=html_content, session_id=session_id,
-        )
-    except Exception as exc:
-        yield _sse_format(SSEEvent(
-            event_type="error",
-            agent_name="playwright",
-            status="error",
-            message=f"⚠️ Playwright validation failed (non-fatal): {exc}",
-            timestamp=_now(),
-            session_id=session_id,
-        ))
-
-    if pw_score:
-        yield _sse_format(SSEEvent(
-            event_type="fidelity_score",
-            agent_name="playwright",
-            status="complete",
-            message=f"📊 STAGE 06 — Fidelity Score: {pw_score.score}/100 — {pw_score.details}",
-            timestamp=_now(),
-            session_id=session_id,
-            data={
-                "score": pw_score.score,
-                "breakdown": pw_score.breakdown,
-                "details": pw_score.details,
-                "original_screenshot": pw_score.original_screenshot,
-                "generated_screenshot": pw_score.generated_screenshot,
-            },
-        ))
-    else:
-        yield _sse_format(SSEEvent(
-            event_type="fidelity_score",
-            agent_name="playwright",
-            status="complete",
-            message="📊 STAGE 06 — Fidelity Score: N/A (Playwright unavailable)",
-            timestamp=_now(),
-            session_id=session_id,
-            data={"score": 0, "breakdown": {}, "details": "Playwright unavailable"},
-        ))
-    await asyncio.sleep(0.3)
-
-    yield _sse_format(SSEEvent(
-        event_type="agent_complete",
-        agent_name="playwright",
-        status="complete",
-        message=f"✅ STAGE 06 — Playwright Visual Validator COMPLETE. Score: {pw_score.score if pw_score else 'N/A'}/100",
-        timestamp=_now(),
-        session_id=session_id,
     ))
     await asyncio.sleep(0.3)
 
@@ -773,19 +755,26 @@ async def _migration_stream(
     # POST-PIPELINE: Visual Screenshots + Project Scaffolding (.zip)
     # ══════════════════════════════════════════════════════════════════
 
-    if result.screenshots:
-        _session_screenshots[session_id] = result.screenshots
-        for comp_name, screenshot_path in result.screenshots.items():
+    screenshots_to_serve = {}
+    if pw_score:
+        if pw_score.original_screenshot:
+            screenshots_to_serve["original"] = pw_score.original_screenshot
+        if pw_score.generated_screenshot:
+            screenshots_to_serve["generated"] = pw_score.generated_screenshot
+
+    if screenshots_to_serve:
+        _session_screenshots[session_id] = screenshots_to_serve
+        for name, screenshot_path in screenshots_to_serve.items():
             yield _sse_format(SSEEvent(
                 event_type="visual_validation",
                 agent_name="orchestrator",
                 status="active",
-                message=f"  📸 Screenshot captured: {comp_name}",
+                message=f"  📸 Screenshot captured: {name}",
                 timestamp=_now(),
                 session_id=session_id,
                 data={
-                    "component_name": comp_name,
-                    "screenshot_url": f"/api/screenshots/{session_id}/{comp_name}",
+                    "component_name": name,
+                    "screenshot_url": f"/api/screenshots/{session_id}/{name}",
                 },
             ))
             await asyncio.sleep(0.1)
@@ -845,7 +834,7 @@ async def _migration_stream(
             "total_edges": len(component_map.edges),
             "root": component_map.root_component_id,
             "download_url": f"/api/download/{session_id}",
-            "screenshot_count": len(result.screenshots),
+            "screenshot_count": len(screenshots_to_serve),
             "debug_loops": debug_loop_count,
             "validation_passed": validation_passed,
             "fidelity_score": pw_score.score if pw_score else 0,

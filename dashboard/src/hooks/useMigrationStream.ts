@@ -132,7 +132,7 @@ export function useMigrationStream(): MigrationStreamState {
         [agentKey]: {
           ...prev[agentKey],
           status: event.event_type === 'agent_start' ? 'active'
-                : event.event_type === 'agent_complete' ? 'complete'
+                : (event.event_type === 'agent_complete' || event.status === 'complete') ? 'complete'
                 : event.status === 'error' ? 'error'
                 : prev[agentKey].status === 'idle' && event.event_type !== 'handoff' ? 'active'
                 : prev[agentKey].status,

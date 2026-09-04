@@ -3,8 +3,15 @@ Stage 07 — LLM Eval (Langfuse).
 
 Runs automated LLM-as-a-judge evaluations assessing semantic fidelity,
 code cleanliness, and requirement alignment. Integrates with the Langfuse
-SDK for experiment tracing and score tracking when available, with a standalone
-Gemini-based fallback for evaluation.
+SDK for experiment tracing and score tracking when available.
+
+Primary evaluator: Kimi K3 via NVIDIA NIM (build.nvidia.com)
+  Client   : langchain_nvidia_ai_endpoints.ChatNVIDIA
+  Model ID : moonshotai/kimi-k3
+  Env var  : NVIDIA_API_KEY
+
+Fallback evaluator: Google Gemini (gemini-2.0-flash)
+  Env var  : GEMINI_API_KEY
 """
 
 from __future__ import annotations
@@ -29,13 +36,25 @@ except ImportError:
     LANGFUSE_AVAILABLE = False
     logger.info("langfuse SDK not installed — Langfuse tracing disabled.")
 
-# Try to import Gemini for standalone LLM-as-a-judge
+# Try to import OpenAI SDK (used to call Kimi K3 via NVIDIA NIM)
+try:
+    from langchain_nvidia_ai_endpoints import ChatNVIDIA
+
+    NVIDIA_LC_AVAILABLE = True
+except ImportError:
+    NVIDIA_LC_AVAILABLE = False
+    logger.info("langchain-nvidia-ai-endpoints not installed — Kimi K3 evaluator disabled.")
+
+# Try to import Gemini for fallback LLM-as-a-judge
 try:
     import google.generativeai as genai
 
     GENAI_AVAILABLE = True
 except ImportError:
     GENAI_AVAILABLE = False
+
+# NVIDIA NIM constants for Kimi K3
+_KIMI_K3_MODEL = "moonshotai/kimi-k3"
 
 
 class LangfuseEvaluator:
@@ -47,15 +66,18 @@ class LangfuseEvaluator:
     2. Code Cleanliness — is the code well-structured, idiomatic React/TS?
     3. Requirement Alignment — does it follow React + Tailwind CSS best practices?
 
-    Integrates with Langfuse for tracing and score logging.
+    Primary model  : Kimi K3 via NVIDIA NIM  (NVIDIA_API_KEY required)
+    Fallback model : Google Gemini 2.0 Flash  (GEMINI_API_KEY required)
+    Telemetry      : Langfuse (optional)
     """
 
     def __init__(self) -> None:
         self.name = "LangfuseEvaluator"
         self._langfuse_client: Optional[Any] = None
-        self._genai_model: Optional[Any] = None
+        self._kimi_client: Optional["ChatNVIDIA"] = None  # langchain_nvidia_ai_endpoints
+        self._genai_model: Optional[Any] = None            # Gemini fallback
 
-        # Initialize Langfuse client if available
+        # ── Langfuse telemetry ────────────────────────────────────────────
         if LANGFUSE_AVAILABLE:
             pub_key = os.getenv("LANGFUSE_PUBLIC_KEY", "")
             sec_key = os.getenv("LANGFUSE_SECRET_KEY", "")
@@ -72,14 +94,35 @@ class LangfuseEvaluator:
                 except Exception as exc:
                     logger.warning("[%s] Langfuse init failed: %s", self.name, exc)
 
-        # Initialize Gemini for evaluation
+        # ── Primary: Kimi K3 via NVIDIA NIM (ChatNVIDIA) ──────────────────
+        if NVIDIA_LC_AVAILABLE:
+            nvidia_key = os.getenv("NVIDIA_API_KEY", "")
+            if nvidia_key and nvidia_key != "your_nvidia_api_key_here":
+                try:
+                    self._kimi_client = ChatNVIDIA(
+                        model=_KIMI_K3_MODEL,
+                        api_key=nvidia_key,
+                        temperature=1,
+                        max_tokens=16384,
+                    )
+                    logger.info(
+                        "[%s] Kimi K3 evaluator enabled via ChatNVIDIA (model=%s).",
+                        self.name,
+                        _KIMI_K3_MODEL,
+                    )
+                except Exception as exc:
+                    logger.warning("[%s] Kimi K3 / ChatNVIDIA init failed: %s", self.name, exc)
+            else:
+                logger.info("[%s] NVIDIA_API_KEY not set — Kimi K3 evaluator disabled.", self.name)
+
+        # ── Fallback: Google Gemini ───────────────────────────────────────
         if GENAI_AVAILABLE:
             api_key = os.getenv("GEMINI_API_KEY", "")
             if api_key and api_key != "your_gemini_api_key_here":
                 try:
                     genai.configure(api_key=api_key)
                     self._genai_model = genai.GenerativeModel("gemini-2.0-flash")
-                    logger.info("[%s] Gemini evaluator enabled.", self.name)
+                    logger.info("[%s] Gemini fallback evaluator enabled.", self.name)
                 except Exception as exc:
                     logger.warning("[%s] Gemini init failed: %s", self.name, exc)
 
@@ -104,14 +147,20 @@ class LangfuseEvaluator:
         Returns:
             LangfuseEvalResult with evaluation scores and trace URL.
         """
-        if not self._genai_model:
-            logger.warning("[%s] No LLM available for evaluation.", self.name)
+        if not self._kimi_client and not self._genai_model:
+            logger.warning("[%s] No LLM available for evaluation (set NVIDIA_API_KEY or GEMINI_API_KEY).", self.name)
             return LangfuseEvalResult(
                 summary="Evaluation skipped — no LLM API key configured.",
                 overall=0.0,
             )
 
-        logger.info("[%s] Running LLM-as-a-judge evaluation...", self.name)
+        # Pick the active evaluator (Kimi K3 preferred)
+        use_kimi = self._kimi_client is not None
+        logger.info(
+            "[%s] Running LLM-as-a-judge evaluation with %s...",
+            self.name,
+            f"Kimi K3 ({_KIMI_K3_MODEL}) via NVIDIA NIM" if use_kimi else "Gemini 2.0 Flash",
+        )
 
         # Build the evaluation prompt
         code_listing = self._build_code_listing(result)
@@ -120,12 +169,51 @@ class LangfuseEvaluator:
         )
 
         try:
-            # Run evaluation
-            response = await asyncio.to_thread(
-                self._genai_model.generate_content, prompt
-            )
+            # ── Call the active LLM ───────────────────────────────────────
+            if use_kimi:
+                # Kimi K3 via ChatNVIDIA — streaming, captures reasoning_content
+                lc_messages = [
+                    {
+                        "role": "system",
+                        "content": (
+                            "You are an expert code reviewer and UI migration evaluator. "
+                            "Respond ONLY with the requested JSON — no markdown fences, no commentary."
+                        ),
+                    },
+                    {"role": "user", "content": prompt},
+                ]
+                reasoning_parts: list[str] = []
+                content_parts: list[str] = []
 
-            eval_result = self._parse_eval_response(response.text)
+                def _stream_kimi() -> None:
+                    for chunk in self._kimi_client.stream(lc_messages):
+                        if (
+                            chunk.additional_kwargs
+                            and "reasoning_content" in chunk.additional_kwargs
+                        ):
+                            reasoning_parts.append(
+                                chunk.additional_kwargs["reasoning_content"]
+                            )
+                        if chunk.content:
+                            content_parts.append(chunk.content)
+
+                await asyncio.to_thread(_stream_kimi)
+
+                response_text = "".join(content_parts)
+                if reasoning_parts:
+                    logger.debug(
+                        "[%s] Kimi K3 reasoning tokens: %d chars",
+                        self.name,
+                        sum(len(r) for r in reasoning_parts),
+                    )
+            else:
+                # Gemini fallback (sync, wrapped in thread)
+                response = await asyncio.to_thread(
+                    self._genai_model.generate_content, prompt
+                )
+                response_text = response.text
+
+            eval_result = self._parse_eval_response(response_text)
 
             # Log to Langfuse if available
             if self._langfuse_client:

@@ -94,11 +94,14 @@ class ComponentAgent:
     def __init__(self) -> None:
         self.name = "ComponentAgent"
         self._counter = 0
+        self._used_names: set[str] = set()
 
     def run(self, parsed: ParsedStructure) -> ComponentMap:
         """Execute component identification on the parsed structure."""
         logger.info("[%s] Identifying component boundaries...", self.name)
 
+        self._counter = 0
+        self._used_names = set()
         components: list[UIComponentNode] = []
         edges: list[GraphEdge] = []
 
@@ -272,20 +275,39 @@ class ComponentAgent:
         classes = node.get("classes", [])
 
         if element_id:
-            return self._to_pascal_case(element_id)
-        if classes:
+            raw_name = self._to_pascal_case(element_id)
+        elif classes:
             # Use the first meaningful class
             meaningful = [c for c in classes if not c.startswith(("js-", "u-"))]
             if meaningful:
-                return self._to_pascal_case(meaningful[0])
+                raw_name = self._to_pascal_case(meaningful[0])
+            else:
+                raw_name = self._to_pascal_case(f"{tag}-section")
+        else:
+            raw_name = self._to_pascal_case(f"{tag}-section")
 
-        return self._to_pascal_case(f"{tag}-section")
+        name = raw_name
+        counter = 1
+        while name in self._used_names:
+            counter += 1
+            name = f"{raw_name}{counter}"
+        self._used_names.add(name)
+        return name
 
     @staticmethod
     def _to_pascal_case(name: str) -> str:
-        """Convert kebab/snake/space-separated name to PascalCase."""
-        parts = re.split(r"[-_\s]+", name)
-        return "".join(word.capitalize() for word in parts if word)
+        """Convert kebab/snake/space/utility-separated name to valid PascalCase JS identifier."""
+        # Replace decimals in numbers (e.g., 1.5 -> 1_5)
+        name = re.sub(r"(\d+)\.(\d+)", r"\1_\2", name)
+        # Split by any non-alphanumeric character
+        parts = re.split(r"[^a-zA-Z0-9]+", name)
+        pascal = "".join(word.capitalize() for word in parts if word)
+        if not pascal:
+            return "Component"
+        # Ensure identifier does not start with a digit
+        if pascal[0].isdigit():
+            pascal = f"Comp{pascal}"
+        return pascal
 
     def _extract_tailwind_classes(self, node: dict[str, Any]) -> list[str]:
         """Map existing CSS classes to Tailwind utilities or pass through."""
@@ -306,11 +328,13 @@ class ComponentAgent:
         # Add sensible defaults based on tag
         tag = node.get("tag", "")
         if tag in ("section", "main") and not tw:
-            tw.extend(["w-full", "py-8", "px-4"])
+            tw.extend(["w-full", "py-8", "px-6", "bg-slate-800/40", "rounded-xl", "border", "border-slate-700/50", "text-slate-100"])
         elif tag == "nav" and not tw:
-            tw.extend(["flex", "items-center", "justify-between", "p-4"])
+            tw.extend(["flex", "items-center", "justify-between", "p-4", "bg-slate-900/80", "rounded-lg", "border", "border-slate-800", "text-slate-100"])
         elif tag == "form" and not tw:
-            tw.extend(["flex", "flex-col", "gap-4", "w-full", "max-w-md"])
+            tw.extend(["flex", "flex-col", "gap-4", "w-full", "max-w-md", "p-6", "bg-slate-800/60", "rounded-xl", "border", "border-slate-700", "text-slate-100"])
+        elif not tw:
+            tw.extend(["p-4", "rounded-lg", "bg-slate-800/30", "border", "border-slate-800", "text-slate-200"])
 
         return tw
 

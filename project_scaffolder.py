@@ -333,15 +333,27 @@ class ProjectScaffolder:
         return content
 
     def _generate_barrel(self, result: CodeGenResult) -> str:
-        """Generate barrel export index.ts from file list."""
+        """Generate barrel export index.ts from file list (deduplicated)."""
+        import re
         lines = [
             "// Auto-generated barrel exports",
             "// Do not edit manually",
             "",
         ]
+        seen: set[str] = set()
         for f in result.files:
             comp_name = f.file_name.replace(".tsx", "")
-            lines.append(f"export {{ {comp_name} }} from './{comp_name}';")
+            # Defensive check for valid JS identifier syntax
+            clean_name = re.sub(r"(\d+)\.(\d+)", r"\1_\2", comp_name)
+            clean_name = re.sub(r"[^a-zA-Z0-9_$]", "", clean_name)
+            if clean_name and clean_name[0].isdigit():
+                clean_name = f"Comp{clean_name}"
+            if not clean_name:
+                clean_name = comp_name
+
+            if comp_name not in seen:
+                seen.add(comp_name)
+                lines.append(f"export {{ {clean_name} }} from './{comp_name}';")
         return "\n".join(lines) + "\n"
 
     def _create_zip(

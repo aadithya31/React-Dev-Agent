@@ -13,7 +13,7 @@ import os
 import re
 from typing import Optional
 
-from memory.schemas import CodeGenResult, GeneratedFile, ValidationError, ValidationResult
+from memory.schemas import CodeGenResult, GeneratedFile, ValidationError, ValidationResult, PlaywrightScore
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +54,8 @@ class DebuggerAgent:
         self,
         result: CodeGenResult,
         validation: ValidationResult,
+        pw_score: Optional[PlaywrightScore] = None,
+        original_html: Optional[str] = None,
     ) -> CodeGenResult:
         """
         Attempt to fix validation errors in the generated code.
@@ -65,15 +67,17 @@ class DebuggerAgent:
         Returns:
             A new CodeGenResult with repaired files.
         """
-        if validation.passed or not validation.errors:
-            logger.info("[%s] No errors to fix.", self.name)
+        visual_passed = pw_score.score >= 95 if pw_score else True
+        if (validation.passed or not validation.errors) and visual_passed:
+            logger.info("[%s] No errors to fix and visual score is high.", self.name)
             return result
 
         logger.info(
-            "[%s] Attempting to repair %d errors (iteration %d)",
+            "[%s] Attempting to repair %d errors (iteration %d, visual score %s)",
             self.name,
             len(validation.errors),
             validation.loop_iteration,
+            pw_score.score if pw_score else "N/A"
         )
 
         # Group errors by file
@@ -87,8 +91,8 @@ class DebuggerAgent:
         repaired_files: list[GeneratedFile] = []
         for gen_file in result.files:
             file_errors = errors_by_file.get(gen_file.file_name, [])
-            if file_errors:
-                fixed_content = await self._fix_file(gen_file, file_errors)
+            if file_errors or not visual_passed:
+                fixed_content = await self._fix_file(gen_file, file_errors, pw_score, original_html)
                 repaired_files.append(
                     GeneratedFile(
                         file_name=gen_file.file_name,
@@ -111,13 +115,15 @@ class DebuggerAgent:
         self,
         gen_file: GeneratedFile,
         errors: list[ValidationError],
+        pw_score: Optional[PlaywrightScore] = None,
+        original_html: Optional[str] = None,
     ) -> str:
         """Fix a single file's errors."""
 
         # Try LLM-based repair first
         if self._model:
             try:
-                return await self._llm_repair(gen_file, errors)
+                return await self._llm_repair(gen_file, errors, pw_score, original_html)
             except Exception as exc:
                 logger.warning(
                     "[%s] LLM repair failed for %s, falling back to patterns: %s",
@@ -133,33 +139,40 @@ class DebuggerAgent:
         self,
         gen_file: GeneratedFile,
         errors: list[ValidationError],
+        pw_score: Optional[PlaywrightScore] = None,
+        original_html: Optional[str] = None,
     ) -> str:
-        """Use Gemini to repair TypeScript errors in a React component file."""
+        """Use Gemini to repair TypeScript errors and visual issues in a React component file."""
         import asyncio
 
-        error_list = "\n".join(
-            f"  - Line {e.line}: [{e.code}] {e.message}" for e in errors
-        )
+        prompt_parts = []
+        prompt_parts.append("You are a TypeScript/React expert debugger. Fix the issues in this React component file.")
+        prompt_parts.append(f"\n## File: {gen_file.file_name}\n")
+        
+        if errors:
+            error_list = "\n".join(f"  - Line {e.line}: [{e.code}] {e.message}" for e in errors)
+            prompt_parts.append(f"## TypeScript Compilation Errors:\n{error_list}\n")
+            
+        if pw_score and pw_score.score < 95:
+            prompt_parts.append(f"## Visual Fidelity Issues:\nThe generated screen has a fidelity score of {pw_score.score}/100 compared to the original HTML.")
+            prompt_parts.append(f"Details: {pw_score.details}")
+            if original_html:
+                trunc_html = original_html[:1500] + ("..." if len(original_html) > 1500 else "")
+                prompt_parts.append(f"\nOriginal HTML snippet for reference:\n```html\n{trunc_html}\n```\n")
+            prompt_parts.append("Please adjust the React component (layout, classes, tags) to match the original structure and visuals.")
+            
+        prompt_parts.append(f"\n## Current Code:\n```tsx\n{gen_file.content}\n```\n")
+        
+        prompt_parts.append("## Instructions:")
+        if errors:
+            prompt_parts.append("- Fix ALL listed TypeScript errors")
+        if pw_score and pw_score.score < 95:
+            prompt_parts.append("- Adjust HTML tags and Tailwind classes to improve visual fidelity")
+        prompt_parts.append("- Return ONLY the corrected TypeScript code, no markdown fences, no explanation")
+        prompt_parts.append("- Preserve the original structure, styling, and functionality")
+        prompt_parts.append("- Ensure all imports and types are correct")
 
-        prompt = f"""You are a TypeScript/React expert debugger. Fix ALL the following TypeScript compilation errors in this React component file.
-
-## File: {gen_file.file_name}
-
-## Errors:
-{error_list}
-
-## Current Code:
-```tsx
-{gen_file.content}
-```
-
-## Instructions:
-- Fix ALL listed errors
-- Return ONLY the corrected TypeScript code, no markdown fences, no explanation
-- Preserve the original structure, styling, and functionality
-- Ensure all imports are correct
-- Ensure all types are valid
-"""
+        prompt = "\n".join(prompt_parts)
 
         response = await asyncio.to_thread(
             self._model.generate_content, prompt
