@@ -1,21 +1,25 @@
 """
-Agent 3 — React Code Generation Agent.
+Agent 3 — React Code Generation Agent (LLM-powered).
 
 Traverses the finalized component subgraph from the Graphiti memory layer
-and renders production-ready React functional components in TypeScript
-with Tailwind CSS utility-first styling.
+and generates production-ready React functional components in TypeScript
+with Tailwind CSS v3 utility-first styling.
 
-Now includes Playwright-powered visual validation: after generating code,
-each component is rendered in a headless browser and screenshotted for
-visual grounding context.
+Uses LLM (NVIDIA NIM / DeepSeek V4 Pro primary, Gemini fallback) to
+generate high-fidelity React components from the original HTML context.
+Falls back to rule-based template generation when no LLM is available.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 import textwrap
 from typing import Any, Callable, Optional
 
+from langfuse import observe
+
+from agents.llm_client import LLMClient
 from memory.graphiti_client import GraphitiClient
 from memory.schemas import (
     CodeGenResult,
@@ -30,19 +34,34 @@ from memory.schemas import (
 logger = logging.getLogger(__name__)
 
 
+# ── System prompt for LLM code generation ──────────────────────────────────
+
+_SYSTEM_PROMPT = """\
+You are an expert React/TypeScript developer specializing in pixel-perfect HTML-to-React migrations.
+
+Your job is to convert HTML snippets into clean, production-ready React functional components using:
+- TypeScript with proper typing
+- Tailwind CSS v3 utility classes for ALL styling
+- Named exports (export const ComponentName: React.FC = ...)
+
+CRITICAL RULES:
+1. Preserve ALL text content, labels, values, and data from the original HTML exactly as-is
+2. Match the visual layout (flexbox, grid, spacing, colors, typography) as closely as possible
+3. Convert CSS classes to equivalent Tailwind utilities
+4. Use semantic HTML tags where appropriate
+5. Return ONLY the TypeScript React code — no markdown fences, no explanation, no comments about the conversion
+6. Always include `import React from 'react';` and other necessary imports
+7. Use dark theme Tailwind classes (bg-slate-900, bg-slate-800, text-slate-100, etc.) matching the original design
+8. For status badges, use appropriate colors (green for active/online, orange for warnings, etc.)
+"""
 
 
 class CodeGenAgent:
     """
     React Code Generation Agent (Agent 3).
 
-    Queries the Graphiti memory layer for finalized component nodes,
-    then generates clean TypeScript React component files with:
-    - Proper import statements
-    - Typed props interfaces
-    - useState hooks
-    - Tailwind className strings
-    - Child component rendering
+    Uses LLM to generate high-fidelity React components from parsed HTML.
+    Falls back to template-based generation when no LLM is available.
     """
 
     def __init__(
@@ -50,12 +69,15 @@ class CodeGenAgent:
         graphiti: GraphitiClient,
         enable_visual_validation: bool = True,
         output_dir: str = "./output",
+        llm_provider: str = "gemini",
     ) -> None:
         self.name = "CodeGenAgent"
         self.graphiti = graphiti
         self.enable_visual_validation = enable_visual_validation
         self.output_dir = output_dir
+        self._llm = LLMClient(provider=llm_provider)
 
+    @observe(as_type="span")
     async def run(
         self,
         root_component_id: str,
@@ -84,17 +106,16 @@ class CodeGenAgent:
         sorted_nodes = self._topological_sort(nodes, id_to_node)
 
         files: list[GeneratedFile] = []
-        for node in sorted_nodes:
-            code = self._generate_component(node, id_to_node)
-            file = GeneratedFile(
-                file_name=f"{node.name}.tsx",
-                file_path=f"components/{node.name}.tsx",
-                content=code,
-                component_id=node.component_id,
-            )
-            files.append(file)
 
-            # Update migration status
+        if self._llm.is_available:
+            logger.info("[%s] Using LLM backend: %s", self.name, self._llm.backend_name)
+            files = await self._generate_with_llm(sorted_nodes, id_to_node)
+        else:
+            logger.warning("[%s] No LLM available — using template fallback.", self.name)
+            files = self._generate_with_templates(sorted_nodes, id_to_node)
+
+        # Update migration status
+        for node in sorted_nodes:
             self.graphiti.update_migration_status(
                 node.component_id, MigrationStatus.CODE_GENERATED
             )
@@ -104,18 +125,174 @@ class CodeGenAgent:
 
         logger.info("[%s] Generated %d component files.", self.name, len(files))
 
-        result = CodeGenResult(files=files, index_file=index_content)
+        return CodeGenResult(files=files, index_file=index_content)
 
-        return result
+    # ── LLM-powered generation ─────────────────────────────────────────
 
-    # ── Code generation ────────────────────────────────────────────────
+    async def _generate_with_llm(
+        self,
+        sorted_nodes: list[UIComponentNode],
+        id_to_node: dict[str, UIComponentNode],
+    ) -> list[GeneratedFile]:
+        """Generate all components using LLM, one at a time (leaves first)."""
+        files: list[GeneratedFile] = []
+        generated_code: dict[str, str] = {}  # comp_name -> code
 
-    def _generate_component(
+        for node in sorted_nodes:
+            try:
+                prompt = self._build_component_prompt(node, id_to_node, generated_code)
+                code = await self._llm.generate(prompt, system_prompt=_SYSTEM_PROMPT)
+
+                # Basic validation: ensure it has an export
+                if f"export" not in code:
+                    code = self._wrap_as_export(node.name, code)
+
+                generated_code[node.name] = code
+
+                file = GeneratedFile(
+                    file_name=f"{node.name}.tsx",
+                    file_path=f"components/{node.name}.tsx",
+                    content=code,
+                    component_id=node.component_id,
+                )
+                files.append(file)
+                logger.info("[%s] ✓ LLM generated: %s", self.name, node.name)
+
+            except Exception as exc:
+                logger.warning(
+                    "[%s] LLM generation failed for %s, using template: %s",
+                    self.name, node.name, exc,
+                )
+                # Fallback to template for this component
+                code = self._generate_component_template(node, id_to_node)
+                generated_code[node.name] = code
+                file = GeneratedFile(
+                    file_name=f"{node.name}.tsx",
+                    file_path=f"components/{node.name}.tsx",
+                    content=code,
+                    component_id=node.component_id,
+                )
+                files.append(file)
+
+        return files
+
+    def _build_component_prompt(
+        self,
+        node: UIComponentNode,
+        id_to_node: dict[str, UIComponentNode],
+        generated_code: dict[str, str],
+    ) -> str:
+        """Build the LLM prompt for a single component."""
+        parts: list[str] = []
+
+        parts.append(f"## Component: {node.name}")
+        parts.append(f"## Semantic Role: {node.semantic_purpose.value}")
+        parts.append(f"## Original HTML Tag: <{node.source_html_tag}>")
+
+        # Original HTML content — the key context
+        if node.raw_html_snippet:
+            parts.append(f"\n## Original HTML Content:\n```html\n{node.raw_html_snippet}\n```")
+
+        # Text content summary
+        if node.text_content:
+            parts.append(f"\n## Text Content Found:\n{node.text_content}")
+
+        # Markdown documentation context
+        if node.md_context:
+            parts.append(f"\n## Documentation Context:\n{node.md_context}")
+
+        # Child components that this component should render
+        if node.children_ids:
+            children_info: list[str] = []
+            for child_id in node.children_ids:
+                child = id_to_node.get(child_id)
+                if child:
+                    child_desc = f"- `{child.name}` ({child.semantic_purpose.value})"
+                    if child.text_content:
+                        child_desc += f" — contains: \"{child.text_content[:80]}\""
+                    children_info.append(child_desc)
+
+            if children_info:
+                parts.append(f"\n## Child Components to Import and Render:")
+                parts.append(f"Import these from the same directory and render them inside this component:")
+                parts.extend(children_info)
+
+        # Existing Tailwind class hints
+        if node.tailwind_classes:
+            parts.append(f"\n## Suggested Tailwind Classes: {' '.join(node.tailwind_classes)}")
+
+        # Props hints
+        if node.props:
+            prop_lines = []
+            for p in node.props:
+                default = f" = {p.default_value}" if p.default_value else ""
+                prop_lines.append(f"- {p.name}: {p.resolved_type}{default} — {p.description}")
+            parts.append(f"\n## Detected Props:\n" + "\n".join(prop_lines))
+
+        # State hints
+        if node.state_variables:
+            state_lines = []
+            for sv in node.state_variables:
+                state_lines.append(f"- useState<{sv.resolved_type}>('{sv.hook_name}', default={sv.default_value})")
+            parts.append(f"\n## Detected State Hooks:\n" + "\n".join(state_lines))
+
+        # Instructions
+        parts.append(f"\n## Requirements:")
+        parts.append(f"- Component name: {node.name}")
+        parts.append(f"- Export: named export `export const {node.name}: React.FC = ...`")
+        parts.append(f"- Styling: Tailwind CSS v3 utilities only (dark theme: slate-900/800/700 backgrounds, slate-100/200/300 text)")
+        parts.append(f"- Preserve ALL text content from the original HTML exactly")
+        parts.append(f"- Match the visual structure and layout of the original")
+
+        if node.children_ids:
+            child_names = [id_to_node[cid].name for cid in node.children_ids if cid in id_to_node]
+            if child_names:
+                imports = "\n".join(f"import {{ {n} }} from './{n}';" for n in child_names)
+                parts.append(f"\n- Import child components like:\n```\n{imports}\n```")
+                parts.append(f"- Render children in the appropriate locations within the component's JSX")
+        else:
+            parts.append(f"- This is a LEAF component (no children to import)")
+
+        parts.append(f"\nGenerate ONLY the complete TypeScript React component code. No explanations.")
+
+        return "\n".join(parts)
+
+    @staticmethod
+    def _wrap_as_export(name: str, code: str) -> str:
+        """Ensure the code has proper React imports and named export."""
+        if "import React" not in code:
+            code = "import React from 'react';\n\n" + code
+        if f"export const {name}" not in code and f"export default" not in code:
+            # Wrap the code in a named export
+            code += f"\n\nexport {{ {name} }};\n"
+        return code
+
+    # ── Template-based fallback ────────────────────────────────────────
+
+    def _generate_with_templates(
+        self,
+        sorted_nodes: list[UIComponentNode],
+        id_to_node: dict[str, UIComponentNode],
+    ) -> list[GeneratedFile]:
+        """Generate components using rule-based templates (fallback)."""
+        files: list[GeneratedFile] = []
+        for node in sorted_nodes:
+            code = self._generate_component_template(node, id_to_node)
+            file = GeneratedFile(
+                file_name=f"{node.name}.tsx",
+                file_path=f"components/{node.name}.tsx",
+                content=code,
+                component_id=node.component_id,
+            )
+            files.append(file)
+        return files
+
+    def _generate_component_template(
         self,
         node: UIComponentNode,
         id_to_node: dict[str, UIComponentNode],
     ) -> str:
-        """Generate a single React component's TypeScript source code."""
+        """Generate a single React component using templates."""
         sections: list[str] = []
 
         # 1. Imports
@@ -271,13 +448,15 @@ class CodeGenAgent:
             if has_children_prop:
                 lines.append(f"{indent}  {{children}}")
             else:
-                lines.append(f"{indent}  <h2 className=\"text-xl font-bold mb-2 text-slate-100\">{node.name}</h2>")
+                # Use text_content if available, otherwise fall back to component name
+                display_text = node.text_content or node.name
+                lines.append(f'{indent}  <h2 className="text-xl font-bold mb-2 text-slate-100">{display_text[:100]}</h2>')
                 if node.md_context:
                     desc = node.md_context.split("\n")[0].replace("#", "").strip()
                     if desc:
-                        lines.append(f"{indent}  <p className=\"text-sm text-slate-400\">{desc}</p>")
+                        lines.append(f'{indent}  <p className="text-sm text-slate-400">{desc}</p>')
                 else:
-                    lines.append(f"{indent}  <p className=\"text-sm text-slate-400\">{node.semantic_purpose.value.capitalize()} component</p>")
+                    lines.append(f'{indent}  <p className="text-sm text-slate-400">{node.semantic_purpose.value.capitalize()} component</p>')
 
         lines.append(f"{indent}</{tag}>")
         return "\n".join(lines)
@@ -298,7 +477,6 @@ class CodeGenAgent:
 
     def _generate_index(self, files: list[GeneratedFile]) -> str:
         """Generate barrel export index.ts (deduplicated)."""
-        import re
         lines: list[str] = [
             "// Auto-generated barrel exports",
             "// Do not edit manually",

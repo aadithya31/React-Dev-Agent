@@ -162,7 +162,10 @@ class UIComponentNode(BaseModel):
         description="Current pipeline stage.",
     )
     raw_html_snippet: Optional[str] = Field(
-        default=None, description="Original HTML snippet for auditing."
+        default=None, description="Original HTML content for this component's subtree."
+    )
+    text_content: Optional[str] = Field(
+        default=None, description="Plain text content extracted from the component's subtree."
     )
     md_context: Optional[str] = Field(
         default=None, description="Relevant Markdown documentation section."
@@ -204,6 +207,9 @@ class ParsedStructure(BaseModel):
     dom_tree: dict[str, Any] = Field(default_factory=dict)
     raw_html: str = Field(default="")
     raw_md: str = Field(default="")
+    raw_html_files: dict[str, str] = Field(default_factory=dict, description="Map of filename to raw HTML")
+    raw_md_files: dict[str, str] = Field(default_factory=dict, description="Map of filename to raw MD")
+    global_comment: str = Field(default="", description="Global context comment across all files")
 
 
 class ComponentMap(BaseModel):

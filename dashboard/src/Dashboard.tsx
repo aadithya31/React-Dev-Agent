@@ -1,4 +1,5 @@
 import React, { useState, useCallback } from 'react';
+import type { FilePair, LLMProvider } from './types';
 import { Header } from './components/Header';
 import { AgentRadar } from './components/AgentRadar';
 import { HUDFeed } from './components/HUDFeed';
@@ -31,9 +32,9 @@ const Dashboard: React.FC = () => {
   }, []);
 
   const handleSubmit = useCallback(
-    (html: string, md: string) => {
+    (payload: { pairs: FilePair[], zipData: string, globalComment: string, llmProvider: LLMProvider }) => {
       setShowInput(false);
-      startMigration(html, md);
+      startMigration(payload);
     },
     [startMigration]
   );

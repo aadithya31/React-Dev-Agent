@@ -5,9 +5,9 @@ Runs automated LLM-as-a-judge evaluations assessing semantic fidelity,
 code cleanliness, and requirement alignment. Integrates with the Langfuse
 SDK for experiment tracing and score tracking when available.
 
-Primary evaluator: Kimi K3 via NVIDIA NIM (build.nvidia.com)
+Primary evaluator: DeepSeek V4 Pro via NVIDIA NIM (build.nvidia.com)
   Client   : langchain_nvidia_ai_endpoints.ChatNVIDIA
-  Model ID : moonshotai/kimi-k3
+  Model ID : deepseek-ai/deepseek-v4-pro-0813
   Env var  : NVIDIA_API_KEY
 
 Fallback evaluator: Google Gemini (gemini-2.0-flash)
@@ -36,14 +36,14 @@ except ImportError:
     LANGFUSE_AVAILABLE = False
     logger.info("langfuse SDK not installed — Langfuse tracing disabled.")
 
-# Try to import OpenAI SDK (used to call Kimi K3 via NVIDIA NIM)
+# Try to import ChatNVIDIA (used to call DeepSeek V4 Pro via NVIDIA NIM)
 try:
     from langchain_nvidia_ai_endpoints import ChatNVIDIA
 
     NVIDIA_LC_AVAILABLE = True
 except ImportError:
     NVIDIA_LC_AVAILABLE = False
-    logger.info("langchain-nvidia-ai-endpoints not installed — Kimi K3 evaluator disabled.")
+    logger.info("langchain-nvidia-ai-endpoints not installed — DeepSeek V4 Pro evaluator disabled.")
 
 # Try to import Gemini for fallback LLM-as-a-judge
 try:
@@ -53,8 +53,13 @@ try:
 except ImportError:
     GENAI_AVAILABLE = False
 
-# NVIDIA NIM constants for Kimi K3
-_KIMI_K3_MODEL = "moonshotai/kimi-k3"
+# NVIDIA NIM defaults (all overridable via env vars)
+_NVIDIA_MODEL_DEFAULT = "deepseek-ai/deepseek-v4-pro-0813"
+_NVIDIA_TEMPERATURE_DEFAULT = "1"
+_NVIDIA_TOP_P_DEFAULT = "0.95"
+_NVIDIA_MAX_TOKENS_DEFAULT = "16384"
+_NVIDIA_SEED_DEFAULT = "42"
+_NVIDIA_THINKING_DEFAULT = "false"
 
 
 class LangfuseEvaluator:
@@ -66,16 +71,26 @@ class LangfuseEvaluator:
     2. Code Cleanliness — is the code well-structured, idiomatic React/TS?
     3. Requirement Alignment — does it follow React + Tailwind CSS best practices?
 
-    Primary model  : Kimi K3 via NVIDIA NIM  (NVIDIA_API_KEY required)
+    Primary model  : NVIDIA NIM  (NVIDIA_API_KEY required)
     Fallback model : Google Gemini 2.0 Flash  (GEMINI_API_KEY required)
     Telemetry      : Langfuse (optional)
+
+    Env vars for NVIDIA NIM evaluator:
+        NVIDIA_API_KEY          — API key (required)
+        NVIDIA_MODEL            — Model ID (default: deepseek-ai/deepseek-v4-pro-0813)
+        NVIDIA_TEMPERATURE      — Sampling temperature (default: 1)
+        NVIDIA_TOP_P            — Top-p / nucleus sampling (default: 0.95)
+        NVIDIA_MAX_TOKENS       — Max output tokens (default: 16384)
+        NVIDIA_SEED             — Random seed (default: 42)
+        NVIDIA_THINKING         — Enable thinking/reasoning (default: false)
     """
 
-    def __init__(self) -> None:
+    def __init__(self, llm_provider: str = "gemini") -> None:
         self.name = "LangfuseEvaluator"
         self._langfuse_client: Optional[Any] = None
         self._kimi_client: Optional["ChatNVIDIA"] = None  # langchain_nvidia_ai_endpoints
         self._genai_model: Optional[Any] = None            # Gemini fallback
+        self._provider = llm_provider.lower()
 
         # ── Langfuse telemetry ────────────────────────────────────────────
         if LANGFUSE_AVAILABLE:
@@ -94,35 +109,46 @@ class LangfuseEvaluator:
                 except Exception as exc:
                     logger.warning("[%s] Langfuse init failed: %s", self.name, exc)
 
-        # ── Primary: Kimi K3 via NVIDIA NIM (ChatNVIDIA) ──────────────────
-        if NVIDIA_LC_AVAILABLE:
+        # ── Primary: NVIDIA NIM evaluator (ChatNVIDIA) — only when provider is nvidia ──
+        if self._provider == "nvidia" and NVIDIA_LC_AVAILABLE:
             nvidia_key = os.getenv("NVIDIA_API_KEY", "")
             if nvidia_key and nvidia_key != "your_nvidia_api_key_here":
+                nvidia_model = os.getenv("NVIDIA_MODEL", _NVIDIA_MODEL_DEFAULT)
+                nvidia_temperature = float(os.getenv("NVIDIA_TEMPERATURE", _NVIDIA_TEMPERATURE_DEFAULT))
+                nvidia_top_p = float(os.getenv("NVIDIA_TOP_P", _NVIDIA_TOP_P_DEFAULT))
+                nvidia_max_tokens = int(os.getenv("NVIDIA_MAX_TOKENS", _NVIDIA_MAX_TOKENS_DEFAULT))
+                nvidia_seed = int(os.getenv("NVIDIA_SEED", _NVIDIA_SEED_DEFAULT))
+                nvidia_thinking = os.getenv("NVIDIA_THINKING", _NVIDIA_THINKING_DEFAULT).lower() in ("true", "1", "yes")
+
                 try:
                     self._kimi_client = ChatNVIDIA(
-                        model=_KIMI_K3_MODEL,
+                        model=nvidia_model,
                         api_key=nvidia_key,
-                        temperature=1,
-                        max_tokens=16384,
+                        temperature=nvidia_temperature,
+                        top_p=nvidia_top_p,
+                        max_tokens=nvidia_max_tokens,
+                        seed=nvidia_seed,
+                        chat_template_kwargs={"thinking": nvidia_thinking},
                     )
                     logger.info(
-                        "[%s] Kimi K3 evaluator enabled via ChatNVIDIA (model=%s).",
-                        self.name,
-                        _KIMI_K3_MODEL,
+                        "[%s] NVIDIA NIM evaluator enabled (model=%s, temp=%.1f, top_p=%.2f, "
+                        "max_tokens=%d, seed=%d, thinking=%s).",
+                        self.name, nvidia_model, nvidia_temperature, nvidia_top_p,
+                        nvidia_max_tokens, nvidia_seed, nvidia_thinking,
                     )
                 except Exception as exc:
-                    logger.warning("[%s] Kimi K3 / ChatNVIDIA init failed: %s", self.name, exc)
+                    logger.warning("[%s] NVIDIA NIM / ChatNVIDIA init failed: %s", self.name, exc)
             else:
-                logger.info("[%s] NVIDIA_API_KEY not set — Kimi K3 evaluator disabled.", self.name)
+                logger.info("[%s] NVIDIA_API_KEY not set — NVIDIA NIM evaluator disabled.", self.name)
 
-        # ── Fallback: Google Gemini ───────────────────────────────────────
+        # ── Gemini evaluator — always for gemini provider, fallback for nvidia ──
         if GENAI_AVAILABLE:
             api_key = os.getenv("GEMINI_API_KEY", "")
             if api_key and api_key != "your_gemini_api_key_here":
                 try:
                     genai.configure(api_key=api_key)
                     self._genai_model = genai.GenerativeModel("gemini-2.0-flash")
-                    logger.info("[%s] Gemini fallback evaluator enabled.", self.name)
+                    logger.info("[%s] Gemini evaluator enabled.", self.name)
                 except Exception as exc:
                     logger.warning("[%s] Gemini init failed: %s", self.name, exc)
 
@@ -154,12 +180,13 @@ class LangfuseEvaluator:
                 overall=0.0,
             )
 
-        # Pick the active evaluator (Kimi K3 preferred)
+        # Pick the active evaluator (NVIDIA NIM preferred)
         use_kimi = self._kimi_client is not None
+        nvidia_model = os.getenv("NVIDIA_MODEL", _NVIDIA_MODEL_DEFAULT)
         logger.info(
             "[%s] Running LLM-as-a-judge evaluation with %s...",
             self.name,
-            f"Kimi K3 ({_KIMI_K3_MODEL}) via NVIDIA NIM" if use_kimi else "Gemini 2.0 Flash",
+            f"{nvidia_model} via NVIDIA NIM" if use_kimi else "Gemini 2.0 Flash",
         )
 
         # Build the evaluation prompt
@@ -171,7 +198,7 @@ class LangfuseEvaluator:
         try:
             # ── Call the active LLM ───────────────────────────────────────
             if use_kimi:
-                # Kimi K3 via ChatNVIDIA — streaming, captures reasoning_content
+                # NVIDIA NIM via ChatNVIDIA — streaming, captures reasoning_content
                 lc_messages = [
                     {
                         "role": "system",
@@ -202,7 +229,7 @@ class LangfuseEvaluator:
                 response_text = "".join(content_parts)
                 if reasoning_parts:
                     logger.debug(
-                        "[%s] Kimi K3 reasoning tokens: %d chars",
+                        "[%s] NVIDIA NIM reasoning tokens: %d chars",
                         self.name,
                         sum(len(r) for r in reasoning_parts),
                     )

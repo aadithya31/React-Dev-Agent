@@ -18,6 +18,8 @@ import tempfile
 from pathlib import Path
 from typing import Optional
 
+from langfuse import observe
+
 from memory.schemas import CodeGenResult, ValidationError, ValidationResult
 
 logger = logging.getLogger(__name__)
@@ -36,6 +38,7 @@ class CodeValidator:
     def __init__(self, output_dir: str = "./output") -> None:
         self.output_dir = Path(output_dir)
 
+    @observe(as_type="span")
     async def validate(
         self,
         result: CodeGenResult,

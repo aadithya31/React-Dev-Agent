@@ -36,3 +36,7 @@ target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "W", "UP"]
+
+[tool.setuptools]
+packages = ["agents", "memory", "validators"]
+py-modules = ["main", "server", "orchestrator", "visual_validator", "project_scaffolder"]

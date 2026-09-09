@@ -1,3 +1,7 @@
+/* ── LLM Provider Type ─────────────────────────────────────── */
+
+export type LLMProvider = 'gemini' | 'nvidia';
+
 /* ── SSE Event & Agent Types ───────────────────────────────────── */
 
 export type AgentName =
@@ -89,4 +93,10 @@ export interface LangfuseEvalResult {
   trace_id?: string;
   trace_url?: string;
   run_url?: string;
+}
+
+export interface FilePair {
+  html_content: string;
+  md_content: string;
+  comment: string;
 }

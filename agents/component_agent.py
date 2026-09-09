@@ -15,6 +15,10 @@ import logging
 import re
 from typing import Any
 
+from langfuse import observe
+
+from agents.parser_agent import _DOMTreeBuilder
+
 from memory.schemas import (
     ComponentMap,
     GraphEdge,
@@ -96,6 +100,7 @@ class ComponentAgent:
         self._counter = 0
         self._used_names: set[str] = set()
 
+    @observe(as_type="span")
     def run(self, parsed: ParsedStructure) -> ComponentMap:
         """Execute component identification on the parsed structure."""
         logger.info("[%s] Identifying component boundaries...", self.name)
@@ -212,6 +217,10 @@ class ComponentAgent:
             if child_id and child_id != comp_id:
                 children_ids.append(child_id)
 
+        # Reconstruct the actual HTML content for this component's subtree
+        raw_html = _DOMTreeBuilder.reconstruct_html(node)[:4000]
+        text_content = _DOMTreeBuilder.extract_text_content(node)[:2000]
+
         component = UIComponentNode(
             component_id=comp_id,
             name=comp_name,
@@ -222,7 +231,8 @@ class ComponentAgent:
             state_variables=state_vars,
             children_ids=children_ids,
             migration_status=MigrationStatus.IDENTIFIED,
-            raw_html_snippet=str(node.get("attrs", {})),
+            raw_html_snippet=raw_html,
+            text_content=text_content,
             md_context=md_context,
         )
 

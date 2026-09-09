@@ -25,6 +25,8 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+from langfuse import observe, get_client, propagate_attributes
+
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
@@ -73,10 +75,17 @@ _session_screenshots: dict[str, dict[str, str]] = {}  # session_id → {comp_nam
 
 # ── Request / Response Models ──────────────────────────────────────────────
 
+class FilePair(BaseModel):
+    html_content: str
+    md_content: str = ""
+    comment: str = ""
+
 class MigrateRequest(BaseModel):
-    html_content: str = Field(..., description="Raw legacy HTML to migrate")
-    md_content: str = Field(default="", description="Companion Markdown context")
+    pairs: list[FilePair] = Field(default_factory=list, description="List of HTML/MD pairs")
+    zip_data: str = Field(default="", description="Base64 encoded ZIP file")
+    global_comment: str = Field(default="")
     session_id: str = Field(default_factory=lambda: str(uuid.uuid4())[:8])
+    llm_provider: str = Field(default="gemini", description="LLM provider: 'gemini' or 'nvidia'")
 
 
 class SSEEvent(BaseModel):
@@ -102,8 +111,27 @@ def _sse_format(event: SSEEvent) -> str:
 
 # ── SSE Migration Stream ──────────────────────────────────────────────────
 
+@observe()
 async def _migration_stream(
-    html_content: str, md_content: str, session_id: str
+    req: MigrateRequest
+) -> AsyncGenerator[str, None]:
+    """
+    Generator that runs the 07-stage pipeline and yields SSE events
+    at each milestone, including baton handoff alerts.
+    """
+    session_id = req.session_id
+    
+    get_client().update_current_span(
+        name="migration_pipeline",
+        input=req.model_dump()
+    )
+    
+    with propagate_attributes(session_id=session_id):
+        async for event in _migration_stream_inner(req):
+            yield event
+
+async def _migration_stream_inner(
+    req: MigrateRequest
 ) -> AsyncGenerator[str, None]:
     """
     Generator that runs the 07-stage pipeline and yields SSE events
@@ -111,6 +139,8 @@ async def _migration_stream(
     """
 
     # ── System boot ────────────────────────────────────────────────────
+    session_id = req.session_id
+
     yield _sse_format(SSEEvent(
         event_type="system",
         agent_name="orchestrator",
@@ -125,13 +155,14 @@ async def _migration_stream(
         event_type="system",
         agent_name="orchestrator",
         status="active",
-        message=f"📡 Session {session_id} locked. HTML payload: {len(html_content)} bytes | MD context: {len(md_content)} bytes",
+        message=f"📡 Session {session_id} locked.",
         timestamp=_now(),
         session_id=session_id,
     ))
     await asyncio.sleep(0.2)
 
     # Initialize agents
+    llm_provider = req.llm_provider
     graphiti = GraphitiClient()
     parser_agent = ParserAgent()
     component_agent = ComponentAgent()
@@ -139,12 +170,25 @@ async def _migration_stream(
         graphiti=graphiti,
         enable_visual_validation=True,
         output_dir="./output",
+        llm_provider=llm_provider,
     )
     scaffolder = ProjectScaffolder(output_dir="./output")
     code_validator = CodeValidator(output_dir="./output")
-    debugger_agent = DebuggerAgent()
+    debugger_agent = DebuggerAgent(llm_provider=llm_provider)
     playwright_validator = PlaywrightVisualValidator(output_dir="./output")
-    langfuse_evaluator = LangfuseEvaluator()
+    langfuse_evaluator = LangfuseEvaluator(llm_provider=llm_provider)
+
+    provider_label = "Google Gemini 2.0 Flash" if llm_provider == "gemini" else "NVIDIA NIM / DeepSeek V4 Pro"
+    yield _sse_format(SSEEvent(
+        event_type="system",
+        agent_name="orchestrator",
+        status="active",
+        message=f"🤖 LLM Provider: {provider_label}",
+        timestamp=_now(),
+        session_id=session_id,
+        data={"llm_provider": llm_provider, "llm_provider_label": provider_label},
+    ))
+    await asyncio.sleep(0.2)
 
     yield _sse_format(SSEEvent(
         event_type="system",
@@ -172,7 +216,7 @@ async def _migration_stream(
     await asyncio.sleep(0.5)
 
     try:
-        parsed = parser_agent.run(html_content, md_content)
+        parsed = parser_agent.run(req)
     except Exception as exc:
         yield _sse_format(SSEEvent(
             event_type="error",
@@ -533,7 +577,7 @@ async def _migration_stream(
         pw_score = None
         try:
             pw_score = await playwright_validator.validate(
-                result, original_html=html_content, session_id=session_id,
+                result, original_html=parsed.raw_html, session_id=session_id,
             )
         except Exception as exc:
             yield _sse_format(SSEEvent(
@@ -613,7 +657,7 @@ async def _migration_stream(
                     result, 
                     validation, 
                     pw_score=pw_score, 
-                    original_html=html_content
+                    original_html=parsed.raw_html
                 )
             except Exception as exc:
                 yield _sse_format(SSEEvent(
@@ -695,8 +739,8 @@ async def _migration_stream(
     try:
         eval_result = await langfuse_evaluator.evaluate(
             result,
-            original_html=html_content,
-            original_md=md_content,
+            original_html=parsed.raw_html,
+            original_md=parsed.raw_md,
             fidelity_score=pw_score.score if pw_score else 0,
             session_id=session_id,
         )
@@ -853,11 +897,11 @@ async def _migration_stream(
 @app.post("/api/migrate")
 async def migrate(req: MigrateRequest):
     """Stream SSE events for the entire migration pipeline."""
-    if not req.html_content.strip():
-        raise HTTPException(status_code=400, detail="html_content is required")
+    if not req.pairs and not req.zip_data:
+        raise HTTPException(status_code=400, detail="pairs or zip_data is required")
 
     return StreamingResponse(
-        _migration_stream(req.html_content, req.md_content, req.session_id),
+        _migration_stream(req),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

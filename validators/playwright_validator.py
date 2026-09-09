@@ -210,15 +210,38 @@ class PlaywrightVisualValidator:
         except Exception as exc:
             logger.warning("[PlaywrightValidator] Screenshot capture failed: %s", exc)
 
-        # Step 5: Compute final score
-        weights = {
-            "tag_coverage": 0.25,
-            "element_similarity": 0.25,
-            "depth_similarity": 0.20,
-            "distribution_similarity": 0.30,
-        }
+        # Step 5: Compute visual similarity if screenshots exist
+        visual_similarity = {}
+        if original_screenshot and generated_screenshot:
+            visual_similarity = self._compute_visual_similarity(
+                original_screenshot, generated_screenshot
+            )
+
+        # Step 6: Compute final score (blended DOM + visual)
+        if visual_similarity:
+            # When we have screenshots, visual comparison is more important
+            weights = {
+                "tag_coverage": 0.10,
+                "element_similarity": 0.10,
+                "depth_similarity": 0.05,
+                "distribution_similarity": 0.05,
+                "ssim_score": 0.40,
+                "color_similarity": 0.15,
+                "layout_similarity": 0.15,
+            }
+            all_scores = {**similarity, **visual_similarity}
+        else:
+            # DOM-only fallback
+            weights = {
+                "tag_coverage": 0.25,
+                "element_similarity": 0.25,
+                "depth_similarity": 0.20,
+                "distribution_similarity": 0.30,
+            }
+            all_scores = similarity
+
         weighted_score = sum(
-            similarity.get(key, 0) * weight for key, weight in weights.items()
+            all_scores.get(key, 0) * weight for key, weight in weights.items()
         )
         final_score = min(100, max(0, int(round(weighted_score))))
 
@@ -228,14 +251,176 @@ class PlaywrightVisualValidator:
             f"Depth Match: {similarity['depth_similarity']}%",
             f"Distribution Similarity: {similarity['distribution_similarity']}%",
         ]
+        if visual_similarity:
+            details_parts.extend([
+                f"SSIM: {visual_similarity.get('ssim_score', 0):.1f}%",
+                f"Color Match: {visual_similarity.get('color_similarity', 0):.1f}%",
+                f"Layout Match: {visual_similarity.get('layout_similarity', 0):.1f}%",
+            ])
 
         return PlaywrightScore(
             score=final_score,
             original_screenshot=original_screenshot,
             generated_screenshot=generated_screenshot,
-            breakdown=similarity,
+            breakdown={**similarity, **visual_similarity},
             details=" | ".join(details_parts),
         )
+
+    def _compute_visual_similarity(
+        self,
+        original_path: str,
+        generated_path: str,
+    ) -> dict[str, float]:
+        """
+        Compute visual similarity between two screenshot images.
+
+        Returns dict with:
+        - ssim_score: Structural Similarity Index (0-100)
+        - color_similarity: Color histogram correlation (0-100)
+        - layout_similarity: Edge/layout structure comparison (0-100)
+        """
+        try:
+            from PIL import Image
+            import numpy as np
+        except ImportError:
+            logger.warning("[PlaywrightValidator] Pillow/numpy not available — skipping visual comparison.")
+            return {}
+
+        try:
+            # Load and normalize images to same size
+            img_orig = Image.open(original_path).convert("RGB")
+            img_gen = Image.open(generated_path).convert("RGB")
+
+            # Resize both to same dimensions (use the smaller of the two)
+            target_w = min(img_orig.width, img_gen.width, self.viewport_width)
+            target_h = min(img_orig.height, img_gen.height)
+            # Use reasonable max height
+            target_h = min(target_h, 4000)
+
+            img_orig = img_orig.resize((target_w, target_h), Image.Resampling.LANCZOS)
+            img_gen = img_gen.resize((target_w, target_h), Image.Resampling.LANCZOS)
+
+            arr_orig = np.array(img_orig, dtype=np.float64)
+            arr_gen = np.array(img_gen, dtype=np.float64)
+
+            # 1. SSIM computation
+            ssim_score = self._compute_ssim(arr_orig, arr_gen)
+
+            # 2. Color histogram similarity
+            color_similarity = self._compute_color_histogram_similarity(arr_orig, arr_gen)
+
+            # 3. Layout similarity (edge-based)
+            layout_similarity = self._compute_layout_similarity(arr_orig, arr_gen)
+
+            logger.info(
+                "[PlaywrightValidator] Visual scores — SSIM: %.1f%%, Color: %.1f%%, Layout: %.1f%%",
+                ssim_score, color_similarity, layout_similarity,
+            )
+
+            return {
+                "ssim_score": round(ssim_score, 1),
+                "color_similarity": round(color_similarity, 1),
+                "layout_similarity": round(layout_similarity, 1),
+            }
+
+        except Exception as exc:
+            logger.warning("[PlaywrightValidator] Visual comparison failed: %s", exc)
+            return {}
+
+    @staticmethod
+    def _compute_ssim(img1: "np.ndarray", img2: "np.ndarray") -> float:
+        """Compute simplified SSIM between two images (0-100 scale)."""
+        import numpy as np
+
+        # Convert to grayscale for SSIM
+        gray1 = np.mean(img1, axis=2)
+        gray2 = np.mean(img2, axis=2)
+
+        # SSIM constants
+        C1 = (0.01 * 255) ** 2
+        C2 = (0.03 * 255) ** 2
+
+        mu1 = gray1.mean()
+        mu2 = gray2.mean()
+        sigma1_sq = gray1.var()
+        sigma2_sq = gray2.var()
+        sigma12 = np.mean((gray1 - mu1) * (gray2 - mu2))
+
+        ssim = ((2 * mu1 * mu2 + C1) * (2 * sigma12 + C2)) / (
+            (mu1 ** 2 + mu2 ** 2 + C1) * (sigma1_sq + sigma2_sq + C2)
+        )
+
+        # Try block-based SSIM for better accuracy
+        try:
+            from skimage.metrics import structural_similarity
+            ssim_full, _ = structural_similarity(gray1, gray2, full=True)
+            return float(ssim_full) * 100
+        except ImportError:
+            pass
+
+        return max(0, min(100, float(ssim) * 100))
+
+    @staticmethod
+    def _compute_color_histogram_similarity(img1: "np.ndarray", img2: "np.ndarray") -> float:
+        """Compare color distributions between two images."""
+        import numpy as np
+
+        similarity_scores = []
+        for channel in range(3):  # R, G, B
+            hist1, _ = np.histogram(img1[:, :, channel].ravel(), bins=64, range=(0, 256))
+            hist2, _ = np.histogram(img2[:, :, channel].ravel(), bins=64, range=(0, 256))
+
+            # Normalize
+            hist1 = hist1.astype(np.float64) / (hist1.sum() + 1e-10)
+            hist2 = hist2.astype(np.float64) / (hist2.sum() + 1e-10)
+
+            # Bhattacharyya coefficient (1 = identical, 0 = completely different)
+            bc = np.sum(np.sqrt(hist1 * hist2))
+            similarity_scores.append(bc)
+
+        return float(np.mean(similarity_scores)) * 100
+
+    @staticmethod
+    def _compute_layout_similarity(img1: "np.ndarray", img2: "np.ndarray") -> float:
+        """Compare layout structure using edge detection."""
+        import numpy as np
+
+        def simple_edge_detect(img: "np.ndarray") -> "np.ndarray":
+            """Simple Sobel-like edge detection."""
+            gray = np.mean(img, axis=2)
+            # Horizontal edges
+            dx = np.abs(np.diff(gray, axis=1))
+            # Vertical edges
+            dy = np.abs(np.diff(gray, axis=0))
+
+            # Pad to original size
+            dx = np.pad(dx, ((0, 0), (0, 1)), mode="constant")
+            dy = np.pad(dy, ((0, 1), (0, 0)), mode="constant")
+
+            return dx + dy
+
+        edges1 = simple_edge_detect(img1)
+        edges2 = simple_edge_detect(img2)
+
+        # Normalize edges
+        edges1 = edges1 / (edges1.max() + 1e-10)
+        edges2 = edges2 / (edges2.max() + 1e-10)
+
+        # Correlation of edge maps
+        flat1 = edges1.ravel()
+        flat2 = edges2.ravel()
+
+        # Cosine similarity
+        dot = np.dot(flat1, flat2)
+        mag1 = np.linalg.norm(flat1)
+        mag2 = np.linalg.norm(flat2)
+
+        if mag1 > 0 and mag2 > 0:
+            cosine_sim = dot / (mag1 * mag2)
+        else:
+            cosine_sim = 0.0
+
+        return max(0, min(100, float(cosine_sim) * 100))
 
     def _dom_only_score(
         self,

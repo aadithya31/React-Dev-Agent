@@ -13,18 +13,12 @@ import os
 import re
 from typing import Optional
 
+from langfuse import observe
+
+from agents.llm_client import LLMClient
 from memory.schemas import CodeGenResult, GeneratedFile, ValidationError, ValidationResult, PlaywrightScore
 
 logger = logging.getLogger(__name__)
-
-# Try to import Google Generative AI
-try:
-    import google.generativeai as genai
-
-    GENAI_AVAILABLE = True
-except ImportError:
-    GENAI_AVAILABLE = False
-    logger.info("google-generativeai not installed — LLM debug repair unavailable.")
 
 
 class DebuggerAgent:
@@ -33,23 +27,19 @@ class DebuggerAgent:
     caught during Stage 04 (Code Validator).
 
     Strategies:
-    1. LLM-based repair (Gemini) — sends errors + code, gets fixed code back
+    1. LLM-based repair (NVIDIA NIM / Gemini via LLMClient) — sends errors + code, gets fixed code back
     2. Pattern-based fallback — common TypeScript/React fixes
     """
 
-    def __init__(self) -> None:
+    def __init__(self, llm_provider: str = "gemini") -> None:
         self.name = "DebuggerAgent"
-        self._model = None
-        if GENAI_AVAILABLE:
-            api_key = os.getenv("GEMINI_API_KEY", "")
-            if api_key and api_key != "your_gemini_api_key_here":
-                try:
-                    genai.configure(api_key=api_key)
-                    self._model = genai.GenerativeModel("gemini-2.0-flash")
-                    logger.info("[DebuggerAgent] Gemini LLM repair enabled.")
-                except Exception as exc:
-                    logger.warning("[DebuggerAgent] Gemini init failed: %s", exc)
+        self._llm = LLMClient(provider=llm_provider)
+        if self._llm.is_available:
+            logger.info("[DebuggerAgent] LLM repair enabled (backend=%s).", self._llm.backend_name)
+        else:
+            logger.info("[DebuggerAgent] No LLM available — pattern-based repair only.")
 
+    @observe(as_type="span")
     async def repair(
         self,
         result: CodeGenResult,
@@ -121,7 +111,7 @@ class DebuggerAgent:
         """Fix a single file's errors."""
 
         # Try LLM-based repair first
-        if self._model:
+        if self._llm.is_available:
             try:
                 return await self._llm_repair(gen_file, errors, pw_score, original_html)
             except Exception as exc:
@@ -142,11 +132,8 @@ class DebuggerAgent:
         pw_score: Optional[PlaywrightScore] = None,
         original_html: Optional[str] = None,
     ) -> str:
-        """Use Gemini to repair TypeScript errors and visual issues in a React component file."""
-        import asyncio
-
+        """Use LLM to repair TypeScript errors and visual issues in a React component file."""
         prompt_parts = []
-        prompt_parts.append("You are a TypeScript/React expert debugger. Fix the issues in this React component file.")
         prompt_parts.append(f"\n## File: {gen_file.file_name}\n")
         
         if errors:
@@ -157,9 +144,11 @@ class DebuggerAgent:
             prompt_parts.append(f"## Visual Fidelity Issues:\nThe generated screen has a fidelity score of {pw_score.score}/100 compared to the original HTML.")
             prompt_parts.append(f"Details: {pw_score.details}")
             if original_html:
-                trunc_html = original_html[:1500] + ("..." if len(original_html) > 1500 else "")
-                prompt_parts.append(f"\nOriginal HTML snippet for reference:\n```html\n{trunc_html}\n```\n")
-            prompt_parts.append("Please adjust the React component (layout, classes, tags) to match the original structure and visuals.")
+                # Send more HTML context for better visual repair
+                max_html = 3000
+                trunc_html = original_html[:max_html] + ("..." if len(original_html) > max_html else "")
+                prompt_parts.append(f"\nOriginal HTML for reference:\n```html\n{trunc_html}\n```\n")
+            prompt_parts.append("Please adjust the React component (layout, classes, tags, text content) to match the original structure and visuals.")
             
         prompt_parts.append(f"\n## Current Code:\n```tsx\n{gen_file.content}\n```\n")
         
@@ -167,29 +156,20 @@ class DebuggerAgent:
         if errors:
             prompt_parts.append("- Fix ALL listed TypeScript errors")
         if pw_score and pw_score.score < 95:
-            prompt_parts.append("- Adjust HTML tags and Tailwind classes to improve visual fidelity")
+            prompt_parts.append("- Adjust HTML tags, Tailwind classes, and text content to improve visual fidelity")
+            prompt_parts.append("- Preserve ALL original text content, labels, and values")
         prompt_parts.append("- Return ONLY the corrected TypeScript code, no markdown fences, no explanation")
         prompt_parts.append("- Preserve the original structure, styling, and functionality")
         prompt_parts.append("- Ensure all imports and types are correct")
 
         prompt = "\n".join(prompt_parts)
 
-        response = await asyncio.to_thread(
-            self._model.generate_content, prompt
+        system_prompt = (
+            "You are an expert TypeScript/React debugger. Fix the issues in this React component file. "
+            "Return ONLY the corrected TypeScript code — no markdown fences, no explanation."
         )
 
-        fixed = response.text.strip()
-        # Strip markdown code fences if the model included them
-        if fixed.startswith("```"):
-            lines = fixed.split("\n")
-            # Remove first and last fence lines
-            if lines[0].startswith("```"):
-                lines = lines[1:]
-            if lines and lines[-1].strip() == "```":
-                lines = lines[:-1]
-            fixed = "\n".join(lines)
-
-        return fixed
+        return await self._llm.generate(prompt, system_prompt=system_prompt)
 
     def _pattern_repair(self, content: str, errors: list[ValidationError]) -> str:
         """Apply common TypeScript/React pattern-based fixes."""

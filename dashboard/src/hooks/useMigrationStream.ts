@@ -8,6 +8,8 @@ import type {
   PipelineStatus,
   PlaywrightScore,
   LangfuseEvalResult,
+  FilePair,
+  LLMProvider,
 } from '../types';
 
 interface MigrationStreamState {
@@ -34,7 +36,7 @@ interface MigrationStreamState {
   /** Stage 07 Langfuse evaluation result */
   langfuseEval: LangfuseEvalResult | null;
   /** Start the migration */
-  startMigration: (htmlContent: string, mdContent: string) => void;
+  startMigration: (payload: { pairs: FilePair[], zipData: string, globalComment: string, llmProvider: LLMProvider }) => void;
   /** Stop the stream */
   stopStream: () => void;
 }
@@ -228,7 +230,7 @@ export function useMigrationStream(): MigrationStreamState {
   }, []);
 
   const startMigration = useCallback(
-    async (htmlContent: string, mdContent: string) => {
+    async (payload: { pairs: FilePair[], zipData: string, globalComment: string, llmProvider: LLMProvider }) => {
       // Reset state
       setLogs([]);
       setAgents({ ...INITIAL_AGENTS });
@@ -255,8 +257,10 @@ export function useMigrationStream(): MigrationStreamState {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            html_content: htmlContent,
-            md_content: mdContent,
+            pairs: payload.pairs,
+            zip_data: payload.zipData,
+            global_comment: payload.globalComment,
+            llm_provider: payload.llmProvider,
           }),
           signal: controller.signal,
         });
